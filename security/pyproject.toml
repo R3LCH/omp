@@ -1,0 +1,14 @@
+[project]
+name = "omp-claude-privacy"
+version = "1.0.0"
+description = "Rootless proxy-only networking and leak diagnostics for the existing OMP client"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = []
+
+[dependency-groups]
+test = ["paramiko>=4.0,<5"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"

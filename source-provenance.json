@@ -1,0 +1,393 @@
+{
+  "version": 1,
+  "source": "Owner-approved code-only export of local OMP harness; dependency versions pinned in agent/tooling/bun.lock",
+  "originalSources": [
+    {
+      "path": "agent/extensions/harness-reliability.ts",
+      "sha256": "c76b334604020a38da69a191d9b8c5d779baa469e2cf496764840b3461991fc7"
+    },
+    {
+      "path": "agent/extensions/swarm.ts",
+      "sha256": "04261bfe0429a3bb38c824e06cd36800d738584c81b51c5265aca3e0cfb23a76"
+    },
+    {
+      "path": "agent/extensions/failover.ts",
+      "sha256": "3cfdf918a428d25642fc9b73ea0801562335d2f9659ba32717146ec107f210a7"
+    },
+    {
+      "path": "agent/extensions/entire.ts",
+      "sha256": "ead7dae068f9f52c1c29d080e4279454000f9386c26b4e3936b524591423aa60"
+    },
+    {
+      "path": "agent/extensions/version-control-policy.ts",
+      "sha256": "c915c9aea2c8b446fbcf36689d11b1f971c5b7f9a40a29836081ce3c606b5e47"
+    },
+    {
+      "path": "agent/extensions/compact-agent.ts",
+      "sha256": "5ace7960f9656020d22750c15654e494aec5a3ddcfb91e0b0f79ac360076f8f0"
+    },
+    {
+      "path": "agent/extensions/tool-fix.ts",
+      "sha256": "6c1f2123cb998f73928ac471ac3efbdd6782ca45990fb2c1473152a1658bc7b2"
+    },
+    {
+      "path": "agent/extensions/file-shift-notice.ts",
+      "sha256": "ad6669d3338306906768e4be02eae8f9306d68e586264bd838ac03cc85b2dc11"
+    },
+    {
+      "path": "agent/extensions/mid-answer-retry.ts",
+      "sha256": "ceebf997f8af4f04bfbba13ea49225beb0202f281a62481dc428929ebbc17ed1"
+    },
+    {
+      "path": "agent/extensions/egm-goldfish-guard.ts",
+      "sha256": "417ffa929cc7af35011de014a0a0f2194afc35058f0e6e4cf330482d22ef75a2"
+    },
+    {
+      "path": "agent/extensions/lib/roster.ts",
+      "sha256": "ede4d64a6dfaf89d1705e27178ff914289108452b01737c75754957d8ed7a9c2"
+    },
+    {
+      "path": "agent/extensions/lib/swarm/tests/runtime.test.ts",
+      "sha256": "b041ef8a792d7003700315cf799c3b8af48b6e7bbc00e3dd38481e60c17aee40"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/reports.ts",
+      "sha256": "49779193e9abfd39890288b10540661b36fa0299c35e5a4673ed719c4d3226ff"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/project.ts",
+      "sha256": "42b97daf1d5f5bc9103c51de33021d590d19c9dddd9d7d5bb61d1af51ccb7f6d"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/mutation-guard.ts",
+      "sha256": "e8607cd00dd2f7b3df32e93e95bffa8d66d80bf17c756a327bc61c464030e2bb"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/delivery.ts",
+      "sha256": "03a95008a7bcb6e7475acf6fb23aa008f9871ef457aa5abca5905f9c67543c91"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/types.ts",
+      "sha256": "738bd8bb55a923587031f41dcce0c979da3fb47a813e7c5dbfb2c754b021f9eb"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/execution.ts",
+      "sha256": "7711ad4540ada3f1140b780503c75c6abbea79749df0b62873ddcf7ac0c4bd17"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/evidence.ts",
+      "sha256": "6e1b34b4cffa0247ff73b276d0cbb05e28487871e9f60fa3e41cfd9ee2e6ce4e"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/regression.ts",
+      "sha256": "e39263634fb2c4f94e327d0baeaff82fd5b0c9afe7f6ee25a44418bcbe9ecf5f"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/store.ts",
+      "sha256": "5e0d9792b9e87504addcd327ccde34b5084ae8c2fdde23d4524909402896cf16"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/impact.ts",
+      "sha256": "18f93182ef6053976e14723d260713aa2e8c8322dbeafc9a08380901408ac619"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/candidate.ts",
+      "sha256": "775a2c282c00a0e61abed66efd7d7f7c477cddc99d718d2fa31aa0c083f4d1b0"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/context.ts",
+      "sha256": "0681358903a394fa98307c47b90f344be1e20ddd51cf079f396f3ce041ff9645"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/browser-evidence.ts",
+      "sha256": "9609e4dfc93ae8c739de960f71401dd64ee9a245a4b3e217d98bf8d971d6f078"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/workflow.ts",
+      "sha256": "30669dac89da1ea5ff731c210fe5f9826efdfb37892322883f5627ba481e8368"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/contracts.ts",
+      "sha256": "1092f29ca4f83fb40f2e507a1060a441d5d8b07abbdc9e5a17348a2be69dffed"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/maintainability.ts",
+      "sha256": "fd44f8751b3b009cfd68cfc1db1333470921898de753aaf97f1805fee225d623"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/verification.ts",
+      "sha256": "870ec5ce5c609dea5d5ebc35e6ce2602a728d51b00f4da70c6bb9c21e9b6e0b2"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/request-coverage.ts",
+      "sha256": "9793d971dd053318e028e6dee26be373c19fc977d8b22058e16502aaa5ca41f5"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/behavior.ts",
+      "sha256": "c845ae624ff252c698226f5bf1e951d17e21ce6b1e9d15ae705029a1546525b5"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/store.test.ts",
+      "sha256": "e353c2076640f662c8d69fa54bfd8c15f71d10fe64c4678a5dbce8a5caa468bd"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/workflow.test.ts",
+      "sha256": "cd41fdd76ce2d0c076438895742f221022185b03ea1e89b456c0223056f3e61a"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/candidate.test.ts",
+      "sha256": "dc629642afbf7ee3ca76c45f33151c2045801cb1885fc4d8c506e55c283ce74c"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/runtime-contracts.test.ts",
+      "sha256": "999682ffb0687401cf8d79440371b01a1f56539985fb29e1b7fb6e843268d1a6"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/verification.test.ts",
+      "sha256": "f599d01703cf29f5a902b65335a31b9d29fa84638380348bc5fb06fb476c1f61"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/contracts.test.ts",
+      "sha256": "107889084b83c112cb3a22572854878a6c06e0c137fec985ca8b3da807c72a52"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/regression.test.ts",
+      "sha256": "149d26b1b22926ded7ebe72e683dda0cdb96dbbea5175072629db808a5abf127"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/evidence.test.ts",
+      "sha256": "f8c785785af5695181ac0115afc56189e168bfe0173c586821aa54246b942dce"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/project.test.ts",
+      "sha256": "a5d0d2e51701931025856865c3cc00f6c5cab0e64685b4b208b42ba737dd10e4"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/context.test.ts",
+      "sha256": "d152c19f0320f91429b37edf1edefe8cba6d9ce09a578abd1f00be306e8f096d"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/maintainability.test.ts",
+      "sha256": "060631272f6b97683c7ab1ca80ff7e028cc9b1b36cd80eb5ace20367c554ad9d"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/impact.test.ts",
+      "sha256": "356b07f6fcc4aa5591c39300c06e3a7685aec0a1972d69888d5188f1d7470628"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/behavior.test.ts",
+      "sha256": "661e4d7c015d4be2d53ed8df18437863f967d98133f62b96f5bb5a65b96308a7"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/mutation-guard.test.ts",
+      "sha256": "72b26090a48f34c477affff9675e156704fa3afda9df07a9c1f87a2c71ad26d4"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/runtime.test.ts",
+      "sha256": "e81758bcb36ada34f403ebc237cd88d3c11d932133e5e3c7d86e36bb55395029"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/reports.test.ts",
+      "sha256": "dd98806c68d1a8b9830379b2818eaef466ed9dc36ecc91be772ec06c39c3ded3"
+    },
+    {
+      "path": "agent/agents/harness-reviewer.md",
+      "sha256": "2bdab64b69612468c64c5f522e21998ff8487a320947f3bf571f1d6f3ee3a8c4"
+    },
+    {
+      "path": "agent/agents/debugger.md",
+      "sha256": "443c4a173796b9fb48ec56b384d1329c3d7ce5b82bb69367e9f65427d00badb7"
+    },
+    {
+      "path": "agent/agents/orchestrator.md",
+      "sha256": "1171df6c98309e96f09af9b6d2d31845b878f1f9bd3e7697fe043bce61b4ffc5"
+    },
+    {
+      "path": "agent/agents/implementer.md",
+      "sha256": "aef2e0b8ed07939f4f1cfcad38aee6eeebcf7399b9679dbc9a89dcc55a981031"
+    },
+    {
+      "path": "agent/agents/architect.md",
+      "sha256": "ef3823c116184917193ed69bd326486ac8233956de256a8bf02d846f3c026e17"
+    },
+    {
+      "path": "agent/agents/refactorer.md",
+      "sha256": "4a6d48d7448b06a94b2c6a6b3438f027033fa5343ddb05f5d0c26b0f4c1a0f73"
+    },
+    {
+      "path": "agent/agents/docs-scribe.md",
+      "sha256": "64e0610fe9c5021de50b3af56888e16b22ea447efc8f6b2c7e621a0efb9ad49e"
+    },
+    {
+      "path": "agent/agents/ui-motion.md",
+      "sha256": "dc08c4adbc2f3d1da715c66eb1f492ab8660d46d754149008abdad19a805d2a8"
+    },
+    {
+      "path": "agent/agents/researcher.md",
+      "sha256": "01988a085c0074dd6aff6e11609bcc5254eb2cdf42c19ce3c34c32037c0d7976"
+    },
+    {
+      "path": "agent/agents/test-engineer.md",
+      "sha256": "e19085c23b9d5ee548dc78b4955c96a4ef080d5e52688b9ef47f2563546766f2"
+    },
+    {
+      "path": "agent/docs/harness-reliability.md",
+      "sha256": "933f9719f750d5c55c0bd6e90b6f7616d33890bfe1181a4a6dbf297cde7c271e"
+    },
+    {
+      "path": "agent/tooling/package.json",
+      "sha256": "e72f97a919af4420f5f631d96b99a828c3238527fa7ef5a84d1296be353b95cd"
+    },
+    {
+      "path": "agent/tooling/package-lock.json",
+      "sha256": "e4963a7dae1dd54ec5a271b152e01a583b82015ab9b5b90799a7ca420a7994d1"
+    },
+    {
+      "path": "agent/tsconfig.json",
+      "sha256": "3bef934677062378f17f5b0ed087c27763ffab63f27d7bf3a3e3616d816b2976"
+    },
+    {
+      "path": "security/privacy.py",
+      "sha256": "29046a77ba8ec52d44201acf9c792fd19a315d1e32df504ebeb861c92061c75f"
+    },
+    {
+      "path": "security/native_transport.py",
+      "sha256": "e29ce7dd9314251f6be4722ea27d625f3ca80e108452ce650266d7be426e14f7"
+    },
+    {
+      "path": "security/gate.py",
+      "sha256": "e43d57fd86d9c135c108ecfdf9947e42b9e596b3138973c636ef322589f07fdd"
+    },
+    {
+      "path": "security/host_policy.py",
+      "sha256": "648f6742a3906bd29cf02cfb9e8d519b669ff3dfa85fd1e4f1fccbc94d7739e6"
+    },
+    {
+      "path": "security/browser_policy.py",
+      "sha256": "abfa0d1bf1f62fd9499bfdfef947c7b273ec711f3001888c9eb7878d7de54cb3"
+    },
+    {
+      "path": "security/default_omp.py",
+      "sha256": "41f7ef70ec891c0617252adeadfa8e37e060613326a04c9a82e3558b00f5babd"
+    },
+    {
+      "path": "security/client_session.py",
+      "sha256": "48c0051b7e0cdfabfb2ad66b470487ea7af9c9739646f8be9a1e57e15199cc2b"
+    },
+    {
+      "path": "security/session_routing.py",
+      "sha256": "f2ee64deeeb8946430e88d01eedce3c4fa23799a860bef778fba90d8f7a5b817"
+    },
+    {
+      "path": "security/development_access.py",
+      "sha256": "da6609bd476d46cdf25a1ebf1e8c89d5fbbe418bded70e725c7ecd897f31624b"
+    },
+    {
+      "path": "security/clipboard_input.py",
+      "sha256": "0fb3dfec51bcfc5ab015cc0d69991a44cb05e736e5a8b1237cf0d9158ba9263b"
+    },
+    {
+      "path": "security/extension.ts",
+      "sha256": "8aa3e74797f828c3ddecd6891a7b64e86339c021cbe01070d69ff855340560b1"
+    },
+    {
+      "path": "security/control_extension.ts",
+      "sha256": "fe4db0910b6c5770319fa1c10f6e8dc421b828ef2c5cf05ad888c659a8a30f2b"
+    },
+    {
+      "path": "security/request_policy.ts",
+      "sha256": "2e8e90da5097642105ad931952a34590f025c37506025bc7e3fb9c488f49bb3b"
+    },
+    {
+      "path": "security/native_input.ts",
+      "sha256": "c99da717ad5b4a40dcd08a40f9809d7abd90b70c4f90ab80e641034fae2b8ba3"
+    },
+    {
+      "path": "security/LICENSE",
+      "sha256": "a4278f9ecc137ac92e29f2da109676ba1f2286a442d00f5da3b18ced3a6ce2df"
+    },
+    {
+      "path": "security/package.json",
+      "sha256": "17ff9044ee98fa207e73949aac845f9c1e19a60161c6e45a51a61db84332dce3"
+    },
+    {
+      "path": "security/bun.lock",
+      "sha256": "ba809bd87b8110080a01f1e4939334feab48da5b9bacbb34962b99b5b686c99b"
+    },
+    {
+      "path": "security/tsconfig.json",
+      "sha256": "50babd865a6804e464ad5f622a53b76e362cabb5b0060e6e8048906af8e50e13"
+    },
+    {
+      "path": "security/pyrightconfig.json",
+      "sha256": "d2bd08a377e30263e4bebd02bc60b2b82f0ae639a6f8a561f0a765fea42f4380"
+    },
+    {
+      "path": "security/pyproject.toml",
+      "sha256": "2440630b7557186a421d6d8fd5f05aa94a5de4b4659ae9b15a263a071fd49ad2"
+    },
+    {
+      "path": "security/uv.lock",
+      "sha256": "fdafdd985c023be5122d3cca7af70034f8d4c5e3c81265c1989419b343fe2b8c"
+    },
+    {
+      "path": "security/tests/recovery.test.ts",
+      "sha256": "85f57d76ef8dc7a382052bcaff8e13bb239f0e2013d606570c42c7e972099f86"
+    },
+    {
+      "path": "security/tests/recovery_scenarios.py",
+      "sha256": "219db93b96291a06f947acb1d44495d44f90d6a5a0e94667a6b6a0211ef6eb49"
+    },
+    {
+      "path": "security/tests/scenarios.py",
+      "sha256": "60b5ee717709947edd4c1e8a0bfe1045a09e60720eea2ad84bd64aa128699de2"
+    },
+    {
+      "path": "security/tests/privacy.test.ts",
+      "sha256": "2292bbed1a852671c4353e5e58bad1f206fc60e8ff05d9f7a12ec2f9f3a7135c"
+    },
+    {
+      "path": "security/tests/owned_scenarios.py",
+      "sha256": "638678438d80dcc7f9f8a09115d16b96bcaade9953c74f7e62f342358c557873"
+    },
+    {
+      "path": "security/tests/upgrade_scenarios.py",
+      "sha256": "0564839bf24a7298a12b8f3c4a75337a60855ddf492b93e076bf70cbe680a821"
+    },
+    {
+      "path": "security/tests/control_scenarios.py",
+      "sha256": "207f40c65d3049cdfdeb48c304a0328eafdfda01bb524f8474cbc45f11fd401a"
+    },
+    {
+      "path": "security/tests/control-extension-case.ts",
+      "sha256": "6b42e9a16c83e30e25f9df8bc1e72edcf0d9f86200d7e31b12cc36f00c8d5325"
+    },
+    {
+      "path": "security/tests/default_scenarios.py",
+      "sha256": "9dcf189f114c4d12f60744c4307fb7d9fec9c0840642a6291248a0f518d0ddc0"
+    },
+    {
+      "path": "security/tests/kernel_scenarios.py",
+      "sha256": "f736d77a7d3f2139680f521905e263264df021d27372260fbedd48b18b1969ff"
+    },
+    {
+      "path": "security/tests/extension-case.ts",
+      "sha256": "a6796699e3c7418b03602da577e3fdf602bf924efd6a2ea4365f94dbd507f822"
+    },
+    {
+      "path": "security/tests/browser_scenarios.py",
+      "sha256": "ba2e2ef2b77ce147c13c2b93546d4bb6bc03d723431a7b16b25f3ac4c6ce7370"
+    }
+  ],
+  "transformations": [
+    "Entire executable uses ENTIRE_BIN/PATH instead of a machine-local absolute path",
+    "Roster project override is opt-in .omp/roster.local.json instead of a named private workspace",
+    "Synthetic browser-report unit fixture timestamps are explicit; production freshness validator unchanged",
+    "Existing account-free security code and selected tests copied without private configuration",
+    "No private provider adaptations, rotation, local probes, personal model/roster/config files, profiles, skills or runtime state"
+  ],
+  "upstream": [
+    "https://github.com/can1357/oh-my-pi"
+  ],
+  "protectionSource": "Operator-seeded unchanged publication extension; agent did not modify it"
+}

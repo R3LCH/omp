@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "types": ["bun"],
+    "typeRoots": ["./tooling/node_modules/@types"],
+    "paths": {
+      "@oh-my-pi/pi-coding-agent": ["./tooling/node_modules/@oh-my-pi/pi-coding-agent/dist/types/index.d.ts"]
+    }
+  },
+  "include": ["extensions/harness-reliability.ts", "extensions/swarm.ts", "extensions/lib/reliability/**/*.ts", "extensions/lib/swarm/**/*.ts"]
+}

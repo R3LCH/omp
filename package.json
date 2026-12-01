@@ -1,0 +1,14 @@
+{
+  "name": "omp-private-harness",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "bun": ">=1.4.4" },
+  "scripts": {
+    "test": "bun test tests agent/extensions/lib/reliability/tests agent/extensions/lib/swarm/tests",
+    "typecheck": "bun agent/tooling/node_modules/typescript/bin/tsc --project agent/tsconfig.json",
+    "doctor": "bun scripts/doctor.ts",
+    "audit": "bun scripts/audit.ts --scan",
+    "setup": "bun scripts/setup.ts"
+  }
+}
