@@ -19,7 +19,7 @@ const pythonCases = [
   ["selected-export", "Happ selected export removes direct routes and refuses ambiguous encrypted alternatives"],
   ["real-sandbox", "Actual launcher isolates IPv4 IPv6 DNS sysfs and DBus with system resolver symlinks"],
   ["approved-set", "Approved IPv4 set retains known exits but unknown or empty observations abort real streams"],
-  ["country-review", "Current DE PL pair requires exact per-address country review and rejects other countries"],
+  ["country-review", "Explicit colleague exits require exact per-address country review without owner-country assumptions"],
   ["browser-scope", "Browser listener refuses arbitrary private and insecure destinations while preserving protected binary traffic"],
 ] as const;
 

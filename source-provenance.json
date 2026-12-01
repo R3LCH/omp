@@ -377,6 +377,94 @@
     {
       "path": "security/tests/browser_scenarios.py",
       "sha256": "ba2e2ef2b77ce147c13c2b93546d4bb6bc03d723431a7b16b25f3ac4c6ce7370"
+    },
+    {
+      "path": "agent/extensions/lib/network/antigravity-context.ts",
+      "sha256": "4b0f5d01aba9f8b0bdea8aa37807fede8a0c10f5b58361660662c4660c020f08"
+    },
+    {
+      "path": "agent/extensions/lib/network/tests/antigravity-context.test.ts",
+      "sha256": "6cf946a37e1dbab684b5890a5e0fa9a27d8a83142caed66aa2b100efcc02dc19"
+    },
+    {
+      "path": "agent/extensions/lib/network/network-runtime.ts",
+      "sha256": "4e970e2f486b06618dd4eb1eb9655e3412f1d913383ca8e9b3c50e121bac5aa6"
+    },
+    {
+      "path": "agent/extensions/lib/network/opencode-free-adapter.ts",
+      "sha256": "65f8d38c6f599fd3277a8e76738acf42e01192aee80628958f922cfecaf7c159"
+    },
+    {
+      "path": "agent/extensions/lib/network/tests/opencode-free.test.ts",
+      "sha256": "3fe00235a5f7ff331d0a6e0477225a573f2bb5d037993c368dc49f75059e588e"
+    },
+    {
+      "path": "agent/extensions/lib/network/native-tool-aliases.ts",
+      "sha256": "ec9420517e25b0245489fac56a4ca9ee7f6ef6d11875a5d3e4d84645cacf98e2"
+    },
+    {
+      "path": "agent/extensions/lib/network/tests/native-tool-aliases.test.ts",
+      "sha256": "93aedf5131d480ceac8a9c3c72b921e5d161679151eb057e643181747d5538b7"
+    },
+    {
+      "path": "agent/extensions/lib/network/native-tool-runtime.ts",
+      "sha256": "338e923b9848c379ef10a14f3128d06abae0d597b40abddc5d01ec78835df172"
+    },
+    {
+      "path": "agent/extensions/lib/network/tests/native-tool-runtime.test.ts",
+      "sha256": "eb034af986399ee8e262840e0a2ae2d5881d5a6cb71db518c5e04b86b37247dc"
+    },
+    {
+      "path": "agent/extensions/lib/network/native-question.ts",
+      "sha256": "bd1351acd7b65e3192dde4cc018ba14bfb3001aefdf898c464494cbef63a58d2"
+    },
+    {
+      "path": "agent/extensions/lib/network/native-tools-v2.json",
+      "sha256": "4554cf18641e03bd0008440b6f4347c2ea0735cad5485abe9de876079be2938d"
+    },
+    {
+      "path": "agent/extensions/lib/network/native-cli-v1-prompt.txt",
+      "sha256": "2438f308d8499b6996d3f93a753532e31810f2aee0cbc17295f18992abd7efe2"
+    },
+    {
+      "path": "agent/extensions/lib/network/native-cli-v2-prompt.txt",
+      "sha256": "996e289db650423e6536aa1d09363d7079cd2e27dbc6c01736ad1119ac11585e"
+    },
+    {
+      "path": "agent/extensions/lib/network/free-models.yml",
+      "sha256": "2dec2672f0f1b4c83b46e6e703c39becc5acec84da6555e39f6c89020021aff5"
+    },
+    {
+      "path": "agent/extensions/lib/network/regional-fetch.ts",
+      "sha256": "66d927a1cfb2108d9ea1aac5e55962d52c5c029bcee048c79521b03408fbf5d4"
+    },
+    {
+      "path": "agent/extensions/lib/network/regional-relay.ts",
+      "sha256": "1086a86ce33b39e07c69e78ab9040f22274b3d1c60432b4606bad03474252a6d"
+    },
+    {
+      "path": "agent/extensions/lib/network/rotating-fetch.ts",
+      "sha256": "584e6501a36c3a70f05d27f32861785d723123a9c8103f5821dadda07d704b99"
+    },
+    {
+      "path": "agent/extensions/lib/network/warp-egress.ts",
+      "sha256": "4c7734619c8cc5814b4c7a873054ede8ebb47df11bd0acf29f41e718bedfe14e"
+    },
+    {
+      "path": "agent/extensions/lib/network/tests/network.test.ts",
+      "sha256": "ca0d8c6ccf2f83323db1f80fb8c2b509ac2de23bb96cabec3b85575809cf5a1c"
+    },
+    {
+      "path": "agent/extensions/lib/network/LICENSE.opencode",
+      "sha256": "625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b"
+    },
+    {
+      "path": "agent/extensions/lib/network/LICENSE.omniroute",
+      "sha256": "2ab9085b357418a8827735e1f2e8eab8d01f731c3ec12a9c9a14ff92b1db446b"
+    },
+    {
+      "path": "agent/extensions/lib/network/LICENSE.wireproxy",
+      "sha256": "12e05cf70e2876d0cfd1c649e1c0032f82a370b365dcccd7d5a03feee17f2625"
     }
   ],
   "transformations": [
@@ -384,10 +472,17 @@
     "Roster project override is opt-in .omp/roster.local.json instead of a named private workspace",
     "Synthetic browser-report unit fixture timestamps are explicit; production freshness validator unchanged",
     "Existing account-free security code and selected tests copied without private configuration",
-    "No private provider adaptations, rotation, local probes, personal model/roster/config files, profiles, skills or runtime state"
+    "Provider/network/tool source closure restored; SDK imports and installed assets are relative to the colleague installation",
+    "Optional egress runtime uses colleague-local generated state and an explicit wireproxy executable override; no owner tunnel/address history is copied",
+    "Privacy bootstrap requires the colleague operator's explicit address-country map rather than an owner-specific DE/PL pair; fixed-set fail-closed recovery is unchanged",
+    "No owner accounts, tokens, private proxy/transport values, saved model selections, personal IP mappings, profiles, skills or runtime state",
+    "External native artifacts are public checksum-pinned dependency inputs, not owner binary/cache copies"
   ],
   "upstream": [
-    "https://github.com/can1357/oh-my-pi"
+    "https://github.com/can1357/oh-my-pi",
+    "https://github.com/anomalyco/opencode",
+    "https://github.com/confeden/Antigravity",
+    "https://github.com/windtf/wireproxy"
   ],
   "protectionSource": "Operator-seeded unchanged publication extension; agent did not modify it"
 }

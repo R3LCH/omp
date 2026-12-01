@@ -456,7 +456,7 @@ async def approved_set():
 def country_review():
     addresses = frozenset({PIN, "9.9.9.9"})
     for bad in (
-        {"success": True, "country_code": "US", "ip": "9.9.9.9"},
+        {"success": True, "country_code": "United States", "ip": "9.9.9.9"},
         {"success": False, "country_code": "DE", "ip": "9.9.9.9"},
         {"success": True, "country_code": "DE", "ip": "1.1.1.1"},
         {"success": True, "ip": "9.9.9.9"},
@@ -469,11 +469,18 @@ def country_review():
             native_transport.review_egress_countries("local synthetic fixture", addresses, lookup=lookup)
         except ValueError:
             continue
-        raise AssertionError("A missing, failed, mismatched or unapproved-country review was accepted")
+        raise AssertionError("A missing, failed, mismatched or invalid-country review was accepted")
     reviewed = native_transport.review_egress_countries("local fixture", addresses,
         lookup=lambda _proxy, url, _headers: json.dumps({"success": True, "ip": url.rsplit("/", 1)[1],
-            "country_code": "DE" if url.endswith(PIN) else "PL"}).encode())
-    assert reviewed == {PIN: "DE", "9.9.9.9": "PL"}
+            "country_code": "US" if url.endswith(PIN) else "CA"}).encode())
+    assert reviewed == {PIN: "US", "9.9.9.9": "CA"}
+    assert native_transport.approved_country_map(reviewed) == reviewed
+    for invalid in ({}, {PIN: "us"}, {PIN: "USA"}, {"127.0.0.1": "US"}, {PIN: None}):
+        try:
+            native_transport.approved_country_map(invalid)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid operator-approved country mapping accepted")
     for invalid in ([], "8.8.8.8", ["127.0.0.1"], ["::1"]):
         try:
             native_transport.approved_ipv4s(invalid)

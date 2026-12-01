@@ -6,13 +6,23 @@ Code-only export of the actual local OMP harness: durable repository tasks, nati
 
 ## Included
 
-- `agent/extensions/`: actual harness, swarm and supporting extension source; dependency-complete relative library layout.
+- `agent/extensions/`: actual harness, swarm and supporting extension source; dependency-complete relative library layout, including `opencode-free.ts` and `lib/network/`.
 - `agent/agents/`: generic engineering roles. No private prompts/persona/configuration or skills.
 - `agent/tooling/`: pinned public OMP 18.20.3 SDK, TypeScript, parsers and browser-driver dependencies. Dependencies are downloaded, never vendored from private caches.
 - `security/`: optional Linux containment, fixed-egress gate and owned host/browser policy implementation. No private transport profile, approved addresses, credentials or browser profile.
 - Existing source regressions and isolated clean-home installer/publication tests.
+- `external-dependencies.json`: pinned public native dependency URLs and SHA256 digests, including wireproxy and optional Antigravity proxy; binaries are acquired on the colleague's machine, not copied from the owner's installation.
 
-Personal provider adapters, account eligibility workarounds, IP/quota rotation, machine-specific probes, saved model selections and external unlocker binaries are not portable prerequisites and are not exported. Native providers remain those of your own OMP installation; sign in using your own account. The security source retains a separate optional Google proxy bridge but does not install or claim access to an external unlocker service.
+The generic provider integration code is included: the OpenCode free catalog, MiMo/DeepSeek native tool aliases and question dialog, Google Antigravity native OAuth/context compatibility, provider-scoped proxy/relay routing, and the existing standalone WARP egress manager. These run inside the colleague's genuine OMP; there is no second chat client. Account records/tokens, personal IP mappings, saved model selections, private transport exports, private group/service credentials, skills and personal Zen state are not distributed. Each colleague configures their own inputs using [SETUP.md](SETUP.md).
+
+| Integration | Exported implementation |
+|---|---|
+| OpenCode free and MiMo/DeepSeek | Public free-model catalog, native request templates, streamed output/cancellation, guarded native tool compatibility |
+| Google Antigravity | Native account login/refresh wrapping, context preservation, provider-only proxy and public relay compatibility |
+| Provider network | `/network status`, `/network google`, standalone `/network rotate`, own wireproxy dependency and locally generated state |
+| Claude privacy | Explicit colleague-reviewed exits, initial `BLOCKED`, fixed transport, fail-closed streams and same-set technical recovery |
+
+The standalone free-provider manager retains its original bounded retry/egress behavior. The contained session route instead uses its supplied loopback bridge and never rotates or replays quota responses. Neither source tests nor a changed public address establish account eligibility, quota reset or model access.
 
 ## Install
 
@@ -33,12 +43,13 @@ The harness is installed under `~/.omp/agent`; no authentication, saved history,
 ## Verification
 
 ```sh
-bun test tests agent/extensions/lib/reliability/tests agent/extensions/lib/swarm/tests
+bun run test
 bun run typecheck
+bun run check:install
 bun run audit
 ```
 
-`doctor` imports the actual harness entry and checks real dependency/inventory resolution. It does not claim installed browser protection or account/model access. Source fixtures are unit/integration tests, not fabricated evidence of a browser/account journey. The optional security cases use real isolated sockets and kernel/browser fixtures; some require an ordinary host terminal rather than an already-contained OMP tool. See `SETUP.md` before privileged changes.
+`doctor` imports the harness and checks real dependencies, inventory and the shipped public free-model catalog. `check:install` installs into a disposable clean home, verifies the installed adapter against an offline SSE fixture, then launches actual native OMP and checks free-model selection, exported commands and native Google OAuth registration without owner credentials. It does not send an authenticated model request or claim browser protection. Optional security cases use real isolated sockets and kernel/browser fixtures; some require an ordinary host terminal rather than an already-contained OMP tool. See `SETUP.md` before privileged changes.
 
 ## Browser and network security
 

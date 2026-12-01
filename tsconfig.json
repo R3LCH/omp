@@ -6,6 +6,7 @@
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "skipLibCheck": true,
     "types": [
       "bun"
@@ -14,7 +15,8 @@
       "./agent/tooling/node_modules/@types"
     ],
     "paths": {
-      "@oh-my-pi/pi-coding-agent": ["./agent/tooling/node_modules/@oh-my-pi/pi-coding-agent/dist/types/index.d.ts"]
+      "@oh-my-pi/pi-coding-agent": ["./agent/tooling/node_modules/@oh-my-pi/pi-coding-agent/dist/types/index.d.ts"],
+      "@oh-my-pi/pi-ai": ["./agent/tooling/node_modules/@oh-my-pi/pi-ai/dist/types/index.d.ts"]
     }
   },
   "include": [

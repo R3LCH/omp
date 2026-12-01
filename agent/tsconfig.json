@@ -6,12 +6,14 @@
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "skipLibCheck": true,
     "types": ["bun"],
     "typeRoots": ["./tooling/node_modules/@types"],
     "paths": {
-      "@oh-my-pi/pi-coding-agent": ["./tooling/node_modules/@oh-my-pi/pi-coding-agent/dist/types/index.d.ts"]
+      "@oh-my-pi/pi-coding-agent": ["./tooling/node_modules/@oh-my-pi/pi-coding-agent/dist/types/index.d.ts"],
+      "@oh-my-pi/pi-ai": ["./tooling/node_modules/@oh-my-pi/pi-ai/dist/types/index.d.ts"]
     }
   },
-  "include": ["extensions/harness-reliability.ts", "extensions/swarm.ts", "extensions/lib/reliability/**/*.ts", "extensions/lib/swarm/**/*.ts"]
+  "include": ["extensions/harness-reliability.ts", "extensions/swarm.ts", "extensions/opencode-free.ts", "extensions/lib/reliability/**/*.ts", "extensions/lib/swarm/**/*.ts", "extensions/lib/network/**/*.ts", "extensions/lib/opencode-free-route.ts"]
 }

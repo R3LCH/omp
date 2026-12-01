@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from privacy import CONFIG_DIR, private_file, proxy_config, read_config
-from native_transport import Core, approved_ipv4s, core_config, http_get, measure, public_ipv4, resolve_v4, review_egress_countries
+from native_transport import Core, approved_country_map, approved_ipv4s, core_config, http_get, measure, public_ipv4, resolve_v4, review_egress_countries
 import browser_policy
 
 BASE = Path("/etc/omp-claude-privacy")
@@ -287,20 +287,26 @@ def selected_profile(exported: dict) -> dict:
     return profile
 
 
-async def selected_egress(profile: dict, peer: str, executable: Path, parent: Path, country: str) -> dict[str, str]:
-    if country != "DE":
-        raise ValueError("The configured Cloudflare observation must still match DE")
+async def selected_egress(profile: dict, peer: str, executable: Path, parent: Path, country: str,
+                          approved: dict[str, str]) -> dict[str, str]:
+    approved = approved_country_map(approved)
+    if country not in approved.values():
+        raise ValueError("Configured country must be in the operator-reviewed address mapping")
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix="selected-native-", dir=parent) as temporary:
         core = Core(str(executable), profile, peer, Path(temporary))
         try:
             await core.start()
-            approved = await asyncio.to_thread(measure, core.proxy)
+            observed = await asyncio.to_thread(measure, core.proxy)
+            if not observed.issubset(approved):
+                raise ValueError("Selected transport uses an address not explicitly approved by the operator")
             body = await asyncio.to_thread(http_get, core.proxy, "https://1.1.1.1/cdn-cgi/trace")
             trace = dict(line.split("=", 1) for line in body.decode("ascii").splitlines() if "=" in line)
             if trace.get("loc") != country or public_ipv4(trace["ip"]) not in approved:
                 raise ValueError("Selected transport country or exit changed during bootstrap")
-            reviewed = await asyncio.to_thread(review_egress_countries, core.proxy, approved)
+            reviewed = await asyncio.to_thread(review_egress_countries, core.proxy, frozenset(approved))
+            if reviewed != approved:
+                raise ValueError("Country review differs from the operator-approved address mapping")
             if not (await asyncio.to_thread(measure, core.proxy)).issubset(approved):
                 raise ValueError("Selected transport introduced an unapproved exit during review")
             return reviewed
@@ -310,11 +316,14 @@ async def selected_egress(profile: dict, peer: str, executable: Path, parent: Pa
 
 def prepare(options):
     source = Path(__file__).resolve().parent
-    if options.profile.resolve().is_relative_to(source) or options.output.resolve().is_relative_to(source):
+    repository = source.parent if (source.parent / "publication.json").is_file() else source
+    if any(path.resolve().is_relative_to(repository) for path in
+           (options.profile, options.output, options.approved_exits)):
         raise ValueError("Private transport state must be outside the reusable source repository")
     normalized = options.output.with_name(options.output.name + ".transport.json")
-    if options.output.exists() or normalized.exists() or not options.approve_current_de_pl_pair or not options.accept_shared_cdn_impact:
-        raise ValueError("Explicit current DE/PL-pair/CDN approval and new private output paths required")
+    if options.output.exists() or normalized.exists() or not options.accept_shared_cdn_impact:
+        raise ValueError("Explicit address/CDN approval and new private output paths required")
+    approved_inputs = approved_country_map(read_private(options.approved_exits))
     profile = selected_profile(read_private(options.profile))
     config = read_config()
     proxy_config(config["proxy"])
@@ -326,7 +335,8 @@ def prepare(options):
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise ValueError("An actual compatible native Xray executable is required")
     core_config(profile, peer, "/run/transport-inspection.sock")
-    approved = asyncio.run(selected_egress(profile, peer, executable, options.output.parent, config["country"]))
+    approved = asyncio.run(selected_egress(profile, peer, executable, options.output.parent,
+                                         config["country"], approved_inputs))
     private_file(normalized, json.dumps(profile))
     private_file(options.output, json.dumps({"profileFile": str(normalized.resolve()), "xray": str(executable),
         "peerIpv4": peer, "approvedIpv4s": sorted(approved), "operatorUid": os.getuid(), "regularBrowserProxy": config["proxy"],
@@ -348,9 +358,9 @@ def install(path: Path):
             raise ValueError("Recover the existing owned deployment before reinstalling")
     profile = read_private(Path(config["profileFile"]))
     compiled = core_config(profile, config["peerIpv4"], "/run/transport-inspection.sock")
-    approved_ipv4s(config["approvedIpv4s"])
-    if set(config["approvedAddressCountries"]) != set(config["approvedIpv4s"]) or set(config["approvedAddressCountries"].values()) != {"DE", "PL"} or len(config["approvedIpv4s"]) != 2:
-        raise ValueError("Exact approved DE/PL address-country mapping required")
+    approved = approved_country_map(config["approvedAddressCountries"])
+    if approved_ipv4s(config["approvedIpv4s"]) != frozenset(approved):
+        raise ValueError("Exact operator-approved address-country mapping required")
     if not isinstance(config["operatorUid"], int) or config["operatorUid"] <= 0:
         raise ValueError("An actual non-root operator UID is required")
     pwd.getpwuid(config["operatorUid"])
@@ -609,7 +619,8 @@ def main():
     setup.add_argument("--profile", required=True, type=Path)
     setup.add_argument("--xray", required=True, type=Path)
     setup.add_argument("--output", default=CONFIG_DIR / "bootstrap.json", type=Path)
-    setup.add_argument("--approve-current-de-pl-pair", action="store_true")
+    setup.add_argument("--approved-exits", required=True, type=Path,
+                       help="Owner-only JSON object mapping every explicitly approved public IPv4 to its reviewed country code")
     setup.add_argument("--accept-shared-cdn-impact", action="store_true", help="Blocks ALL shared Cloudflare destinations, possibly including the existing VPN's peer; review before root install")
     apply = sub.add_parser("install")
     apply.add_argument("--config", required=True, type=Path)

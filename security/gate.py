@@ -12,7 +12,7 @@ import struct
 import time
 
 from privacy import LIMIT, close_writer, destination, private_file, tunnel
-from native_transport import Core, approved_ipv4s, measure, public_ipv4, resolve_v4, upstream_connection
+from native_transport import Core, approved_country_map, approved_ipv4s, measure, public_ipv4, resolve_v4, upstream_connection
 from browser_policy import BLOCK_PORT, DOMAINS
 
 RECOVERY_DELAY = 5.0
@@ -206,10 +206,10 @@ class Gate:
 
 
 async def serve(settings: dict, profile: dict, runtime: Path, state: Path):
+    approved = approved_country_map(settings.get("approvedAddressCountries"))
     if (settings.get("egressPolicy") != "approved-ipv4-set-v1" or
-            set(settings["approvedAddressCountries"]) != set(settings["approvedIpv4s"]) or
-            set(settings["approvedAddressCountries"].values()) != {"DE", "PL"} or len(settings["approvedIpv4s"]) != 2):
-        raise ValueError("Explicit exact DE/PL approved-set settings required")
+            frozenset(approved) != approved_ipv4s(settings["approvedIpv4s"])):
+        raise ValueError("Explicit exact operator-approved address-country settings required")
     for name in list(os.environ):
         if name.upper().endswith("_PROXY") or name.startswith("PI_PROXY"):
             os.environ.pop(name, None)

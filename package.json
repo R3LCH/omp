@@ -5,9 +5,10 @@
   "type": "module",
   "engines": { "bun": ">=1.4.4" },
   "scripts": {
-    "test": "bun test tests agent/extensions/lib/reliability/tests agent/extensions/lib/swarm/tests",
-    "typecheck": "bun agent/tooling/node_modules/typescript/bin/tsc --project agent/tsconfig.json",
+    "test": "bun test tests agent/extensions/lib/reliability/tests agent/extensions/lib/swarm/tests agent/extensions/lib/network/tests",
+    "typecheck": "bun agent/tooling/node_modules/typescript/bin/tsc --project agent/tsconfig.json && bun agent/tooling/node_modules/typescript/bin/tsc --project tsconfig.json",
     "doctor": "bun scripts/doctor.ts",
+    "check:install": "bun scripts/check-install.ts",
     "audit": "bun scripts/audit.ts --scan",
     "setup": "bun scripts/setup.ts"
   }

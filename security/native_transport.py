@@ -127,18 +127,27 @@ def approved_ipv4s(values) -> frozenset[str]:
     return frozenset(public_ipv4(value) for value in values)
 
 
+def approved_country_map(value) -> dict[str, str]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError("An explicitly reviewed address-country mapping is required")
+    approved_ipv4s(list(value))
+    if any(not isinstance(country, str) or len(country) != 2 or not country.isascii() or
+           not country.isalpha() or not country.isupper() for country in value.values()):
+        raise ValueError("Each approved address requires a two-letter uppercase country code")
+    return dict(value)
+
+
 def review_egress_countries(proxy: str, addresses: frozenset[str], *, lookup=http_get) -> dict[str, str]:
     reviewed = {}
     for address in approved_ipv4s(addresses):
         result = json.loads(lookup(proxy, "https://ipwho.is/" + address,
             {"Cache-Control": "no-cache, no-store", "Pragma": "no-cache"}))
         country = result.get("country_code")
-        if (result.get("success") is not True or country not in {"DE", "PL"} or
+        if (result.get("success") is not True or not isinstance(country, str) or
+                len(country) != 2 or not country.isascii() or not country.isalpha() or not country.isupper() or
                 public_ipv4(result.get("ip", "")) != address):
             raise ValueError("Every candidate requires an exact approved-country review")
         reviewed[address] = country
-    if len(reviewed) != 2 or set(reviewed.values()) != {"DE", "PL"}:
-        raise ValueError("Only the explicitly approved current DE/PL pair can bootstrap")
     return reviewed
 
 
