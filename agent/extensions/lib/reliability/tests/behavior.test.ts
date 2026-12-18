@@ -44,6 +44,21 @@ test("passing execution alone, unrelated tests, skips and wrong evidence types c
   expect(behaviorProblems(f.task)).toEqual([]);
 });
 
+test("incomplete observations identify exact missing identities and outcomes", () => {
+  const f = fixture();
+  setBehaviorPlan(f.task, f.plan);
+  const wrongSuite = parseJUnit('<testsuite><testcase classname="other" name="result"/></testsuite>');
+  const missing = collectBehaviorEvidence(f.task, f.receipt, spec(f.task), wrongSuite, "", [])[0];
+  expect(missing.assertions).toEqual([]);
+  expect(missing.incompleteReason).toContain('expected native test ["consumer","result"]');
+  expect(missing.incompleteReason).toContain('other');
+  expect(collectBehaviorEvidence(f.task, f.receipt, spec(f.task), undefined, "", [])[0].incompleteReason).toContain("no native test report");
+  expect(collectBehaviorEvidence(f.task, f.receipt, spec(f.task), report("result", true), "", [])[0].incompleteReason).toContain("skipped");
+  f.task.contract!.behaviorEvidence!.push(missing);
+  f.task.receipts.push(f.receipt);
+  expect(behaviorProblems(f.task).length).toBeGreaterThan(0);
+});
+
 test("proof binds plan revision and candidate snapshot rather than surviving changed inputs", () => {
   const f = fixture(); setBehaviorPlan(f.task, f.plan); f.task.receipts.push(f.receipt);
   const claims = spec(f.task);
@@ -143,6 +158,14 @@ test("browser evidence requires native runner, matching URL, keyboard input and 
   const artifact = parseJUnit(`<testsuite tests="1"><testcase classname="consumer" name="result"><properties><property name="url" value="${url}"/><property name="input" value="keyboard"/></properties></testcase></testsuite>`);
   const images: BehaviorEvidence["screenshots"] = [320, 1280].map(width => ({ testId: id, path: `shot-${width}.png`, digest: "c".repeat(64), width, height: 800 }));
   const collect = (specification: CheckSpecification, testReport = artifact, screenshots = images) => collectBehaviorEvidence(f.task, f.receipt, specification, testReport, "", screenshots)[0];
+  expect(collectBehaviorEvidence(f.task, f.receipt, check, undefined, "", images)[0].assertions).toEqual([]);
+  expect(collectBehaviorEvidence(f.task, { ...f.receipt, outcome: "failed" }, check, artifact, "", images)[0].assertions).toEqual([]);
+  const failed = structuredClone(artifact); failed.cases[0].outcome = "failed";
+  expect(collect(check, failed).assertions).toEqual([]);
+  const skipped = structuredClone(artifact); skipped.cases[0].outcome = "skipped";
+  expect(collect(check, skipped).assertions).toEqual([]);
+  expect(collect(check, report("unrelated")).assertions).toEqual([]);
+  expect(collect(check, artifact, []).assertions).toEqual([]);
   expect(collect({ ...check, browserRunner: false }).assertions).toEqual([]);
   const wrongUrl = structuredClone(artifact); wrongUrl.cases[0].properties.url = "http://localhost:3000/other";
   expect(collect(check, wrongUrl).assertions).toEqual([]);

@@ -4,7 +4,7 @@
   "originalSources": [
     {
       "path": "agent/extensions/harness-reliability.ts",
-      "sha256": "c76b334604020a38da69a191d9b8c5d779baa469e2cf496764840b3461991fc7"
+      "sha256": "425015f5a0440c277d011d37a06244759fd3468c81546c6c90db819364c789f4"
     },
     {
       "path": "agent/extensions/swarm.ts",
@@ -52,7 +52,7 @@
     },
     {
       "path": "agent/extensions/lib/reliability/reports.ts",
-      "sha256": "49779193e9abfd39890288b10540661b36fa0299c35e5a4673ed719c4d3226ff"
+      "sha256": "87a9f007461554cff9cf9aac1360bcdacb95600a00efc192c5eee5a72d1b5a7e"
     },
     {
       "path": "agent/extensions/lib/reliability/project.ts",
@@ -68,7 +68,7 @@
     },
     {
       "path": "agent/extensions/lib/reliability/types.ts",
-      "sha256": "738bd8bb55a923587031f41dcce0c979da3fb47a813e7c5dbfb2c754b021f9eb"
+      "sha256": "d4e95fb9441fd27c2ece45a70f854d57e59cc20e4bfc45c8ed069ecf1dd25a22"
     },
     {
       "path": "agent/extensions/lib/reliability/execution.ts",
@@ -84,7 +84,7 @@
     },
     {
       "path": "agent/extensions/lib/reliability/store.ts",
-      "sha256": "5e0d9792b9e87504addcd327ccde34b5084ae8c2fdde23d4524909402896cf16"
+      "sha256": "338c621a9fa0d1de248a0e4593eaaad9ead919136357962afc41737b20485260"
     },
     {
       "path": "agent/extensions/lib/reliability/impact.ts",
@@ -104,7 +104,7 @@
     },
     {
       "path": "agent/extensions/lib/reliability/workflow.ts",
-      "sha256": "30669dac89da1ea5ff731c210fe5f9826efdfb37892322883f5627ba481e8368"
+      "sha256": "41effa17996615dd41b0727c3950413ee73eccb82d2f73005213719ed54e826f"
     },
     {
       "path": "agent/extensions/lib/reliability/contracts.ts",
@@ -116,7 +116,7 @@
     },
     {
       "path": "agent/extensions/lib/reliability/verification.ts",
-      "sha256": "870ec5ce5c609dea5d5ebc35e6ce2602a728d51b00f4da70c6bb9c21e9b6e0b2"
+      "sha256": "ff93c14df823dee071fe51bd0f766f27e5976790b3d6c47d527203f129335e6f"
     },
     {
       "path": "agent/extensions/lib/reliability/request-coverage.ts",
@@ -124,7 +124,7 @@
     },
     {
       "path": "agent/extensions/lib/reliability/behavior.ts",
-      "sha256": "c845ae624ff252c698226f5bf1e951d17e21ce6b1e9d15ae705029a1546525b5"
+      "sha256": "f6656d84e7aae1998f71e654fff25b5d679c23837ed735a655504952f4e9c4f8"
     },
     {
       "path": "agent/extensions/lib/reliability/tests/store.test.ts",
@@ -140,11 +140,11 @@
     },
     {
       "path": "agent/extensions/lib/reliability/tests/runtime-contracts.test.ts",
-      "sha256": "999682ffb0687401cf8d79440371b01a1f56539985fb29e1b7fb6e843268d1a6"
+      "sha256": "a0bfad2492b6f97e872f737ef2d02ffa2f86e9428810b103863b90dd530b07f5"
     },
     {
       "path": "agent/extensions/lib/reliability/tests/verification.test.ts",
-      "sha256": "f599d01703cf29f5a902b65335a31b9d29fa84638380348bc5fb06fb476c1f61"
+      "sha256": "37dac7c7b4167fc77e8714037e45f70a5b3a6418a88ba32f7aca3b2c8efe7796"
     },
     {
       "path": "agent/extensions/lib/reliability/tests/contracts.test.ts",
@@ -176,7 +176,7 @@
     },
     {
       "path": "agent/extensions/lib/reliability/tests/behavior.test.ts",
-      "sha256": "661e4d7c015d4be2d53ed8df18437863f967d98133f62b96f5bb5a65b96308a7"
+      "sha256": "82815f9a86c7df21c14426b20d63c503d7a1a8c80fd144b8e723abb91af6685e"
     },
     {
       "path": "agent/extensions/lib/reliability/tests/mutation-guard.test.ts",
@@ -184,11 +184,11 @@
     },
     {
       "path": "agent/extensions/lib/reliability/tests/runtime.test.ts",
-      "sha256": "e81758bcb36ada34f403ebc237cd88d3c11d932133e5e3c7d86e36bb55395029"
+      "sha256": "bac0bdf3fb35bd53f965f3d7bd5fc6d7917390d74540c8622223e4d9eb604a16"
     },
     {
       "path": "agent/extensions/lib/reliability/tests/reports.test.ts",
-      "sha256": "dd98806c68d1a8b9830379b2818eaef466ed9dc36ecc91be772ec06c39c3ded3"
+      "sha256": "20b5e2ab867aad72705a576b1127ec98282a49126d4a9b99fcc81c05312a498a"
     },
     {
       "path": "agent/agents/harness-reviewer.md",
@@ -232,7 +232,7 @@
     },
     {
       "path": "agent/docs/harness-reliability.md",
-      "sha256": "933f9719f750d5c55c0bd6e90b6f7616d33890bfe1181a4a6dbf297cde7c271e"
+      "sha256": "2b80e9578c7be72eab9d38f36ea82b3d2d512044b9a3a75c20c6393457c6a817"
     },
     {
       "path": "agent/tooling/package.json",
@@ -465,6 +465,26 @@
     {
       "path": "agent/extensions/lib/network/LICENSE.wireproxy",
       "sha256": "12e05cf70e2876d0cfd1c649e1c0032f82a370b365dcccd7d5a03feee17f2625"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/approval-policy.ts",
+      "sha256": "d0fec6b56102009dae3ebb7321ea85669d16279041be9eff92a30fd5f8bfb9ba"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/native-approval.ts",
+      "sha256": "e4b769e7be07a4839b0fcf249759fb9157f91648f065e693e9fa82ef1f550167"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/test-environments.ts",
+      "sha256": "00a45c642ad26fc14b1d739e6c9d2d1ee0c141505cce553a775d6ba0d8fd4461"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/test-environment-fixtures.ts",
+      "sha256": "ebcac702aa00b983fb0be006af0cac6bd1861b6eb2b8ded9a8750cc121188e65"
+    },
+    {
+      "path": "agent/extensions/lib/reliability/tests/test-environments.test.ts",
+      "sha256": "89d74910f6ea85335f48a88436b3507faf02801780d847c84a40c6df2ac8e8fb"
     }
   ],
   "transformations": [
@@ -476,7 +496,8 @@
     "Optional egress runtime uses colleague-local generated state and an explicit wireproxy executable override; no owner tunnel/address history is copied",
     "Privacy bootstrap requires the colleague operator's explicit address-country map rather than an owner-specific DE/PL pair; fixed-set fail-closed recovery is unchanged",
     "No owner accounts, tokens, private proxy/transport values, saved model selections, personal IP mappings, profiles, skills or runtime state",
-    "External native artifacts are public checksum-pinned dependency inputs, not owner binary/cache copies"
+    "External native artifacts are public checksum-pinned dependency inputs, not owner binary/cache copies",
+    "The lab-auto command fixture uses a generic /opt/tools/bin path instead of a sample home directory"
   ],
   "upstream": [
     "https://github.com/can1357/oh-my-pi",

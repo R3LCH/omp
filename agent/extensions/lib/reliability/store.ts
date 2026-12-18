@@ -117,7 +117,7 @@ function receipt(value: unknown, at: string): void {
   const o = object(value, at, [
     "id", "toolCallId", "sessionId", "command", "cwd", "kind", "outcome",
     "exitCode", "summary", "startedAt", "finishedAt", "before", "after", "outputPath",
-  ], ["jobId", "harvestedAt"]);
+  ], ["jobId", "harvestedAt", "testEnvironmentIds"]);
   nonBlank(o.id, `${at}.id`);
   str(o.toolCallId, `${at}.toolCallId`);
   str(o.sessionId, `${at}.sessionId`);
@@ -136,6 +136,7 @@ function receipt(value: unknown, at: string): void {
   str(o.outputPath, `${at}.outputPath`);
   optStr(o, "jobId", at);
   if (o.harvestedAt !== undefined) isoDate(o.harvestedAt, `${at}.harvestedAt`);
+  if (o.testEnvironmentIds !== undefined) strArray(o.testEnvironmentIds, `${at}.testEnvironmentIds`);
 }
 
 function link(value: unknown, at: string): void {
@@ -195,12 +196,61 @@ function finding(value: unknown, at: string): void {
   oneOf(o.state, `${at}.state`, FINDING_STATE);
 }
 
+function testEnvironment(value: unknown, at: string): void {
+  const o = object(value, at, ["id", "kind", "ownerSessionId", "createdAt", "state", "attempts"], ["docker", "processGroups"]);
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(nonBlank(o.id, `${at}.id`))) fail(`${at}.id`, "expected a harness-issued UUID");
+  const kind = oneOf(o.kind, `${at}.kind`, ["docker", "compose", "process"]);
+  nonBlank(o.ownerSessionId, `${at}.ownerSessionId`);
+  isoDate(o.createdAt, `${at}.createdAt`);
+  const state = oneOf(o.state, `${at}.state`, ["active", "cleaning", "cleaned", "cleanup_failed"]);
+  array(o.attempts, `${at}.attempts`, (value, where) => {
+    const attempt = object(value, where, ["at", "stopped", "errors"]);
+    isoDate(attempt.at, `${where}.at`);
+    strArray(attempt.stopped, `${where}.stopped`); strArray(attempt.errors, `${where}.errors`);
+  });
+  const attempts = o.attempts as Array<{ errors: string[] }>;
+  if (state === "active" && attempts.length || state === "cleaned" && (!attempts.length || attempts.at(-1)!.errors.length) || state === "cleanup_failed" && !attempts.at(-1)?.errors.length) fail(`${at}.state`, "does not match recorded cleanup attempts");
+  if (kind === "process") {
+    if (o.docker !== undefined) fail(`${at}.docker`, "a process lease cannot own Docker resources");
+    const pids = new Set<number>();
+    array(o.processGroups, `${at}.processGroups`, (value, where) => {
+      const group = object(value, where, ["pid", "startTime"]);
+      const pid = nonNegInt(group.pid, `${where}.pid`);
+      if (pid <= 1 || pids.has(pid)) fail(`${where}.pid`, "expected a unique non-system group leader");
+      pids.add(pid);
+      if (!/^\d+$/.test(nonBlank(group.startTime, `${where}.startTime`))) fail(`${where}.startTime`, "expected native process start ticks");
+    });
+  } else {
+    if (o.processGroups !== undefined) fail(`${at}.processGroups`, "a Docker lease cannot own processes");
+    const docker = object(o.docker, `${at}.docker`, ["daemonId"]);
+    nonBlank(docker.daemonId, `${at}.docker.daemonId`);
+  }
+}
+
+function assertEnvironmentTransition(before: TaskRecord, after: TaskRecord): void {
+  for (const previous of before.testEnvironments ?? []) {
+    const next = after.testEnvironments?.find(item => item.id === previous.id);
+    if (!next) throw new Error("Owned environment records cannot be deleted");
+    for (const key of ["id", "kind", "ownerSessionId", "createdAt", "docker"] as const) {
+      if (JSON.stringify(previous[key]) !== JSON.stringify(next[key])) throw new Error(`Owned environment ${key} is immutable`);
+    }
+    if (previous.state === "cleaned" && JSON.stringify(previous) !== JSON.stringify(next)) throw new Error("A cleaned environment cannot be reopened or rewritten");
+    if (next.state === "active" && previous.state !== "active") throw new Error("A closing environment cannot be reactivated");
+    if (next.attempts.length < previous.attempts.length || next.attempts.length > previous.attempts.length + 1 ||
+        JSON.stringify(previous.attempts) !== JSON.stringify(next.attempts.slice(0, previous.attempts.length))) throw new Error("Cleanup attempts are append-only");
+    if (next.attempts.length > previous.attempts.length && previous.state !== "cleaning") throw new Error("Cleanup must be recorded before executing teardown");
+    const groups = previous.processGroups ?? [];
+    if (JSON.stringify(groups) !== JSON.stringify((next.processGroups ?? []).slice(0, groups.length))) throw new Error("Registered process identities are immutable");
+    if (previous.state !== "active" && JSON.stringify(previous.processGroups) !== JSON.stringify(next.processGroups)) throw new Error("Cannot register processes while an environment is closing");
+  }
+}
+
 const TASK_REQUIRED = [
   "version", "id", "revision", "root", "ownerSessionId", "status", "intent", "nonGoals",
   "requirements", "principles", "decisions", "findings", "receipts", "deadEnds",
   "nextAction", "createdAt", "updatedAt",
 ] as const;
-const TASK_OPTIONAL = ["parentTaskId", "pauseReason", "repairAuthorized", "contract", "repairPlan", "deployments", "executionRequired", "coverageRequired", "coverageReviews"] as const;
+const TASK_OPTIONAL = ["parentTaskId", "pauseReason", "repairAuthorized", "contract", "repairPlan", "deployments", "executionRequired", "coverageRequired", "coverageReviews", "testEnvironments"] as const;
 
 export function validateTaskRecord(value: unknown): TaskRecord {
   const at = "task";
@@ -227,6 +277,11 @@ export function validateTaskRecord(value: unknown): TaskRecord {
   optStr(o, "pauseReason", at);
   isoDate(o.createdAt, `${at}.createdAt`);
   isoDate(o.updatedAt, `${at}.updatedAt`);
+  if (o.testEnvironments !== undefined) {
+    array(o.testEnvironments, `${at}.testEnvironments`, testEnvironment);
+    const environments = o.testEnvironments as TaskRecord["testEnvironments"];
+    if (new Set(environments!.map(item => item.id)).size !== environments!.length) fail(`${at}.testEnvironments`, "duplicate ownership ID");
+  }
   if (o.repairPlan !== undefined) {
     const p = object(o.repairPlan, `${at}.repairPlan`, ["contractRevision", "findingIds", "symptom", "cause", "evidence", "change", "preserves", "checks"]);
     nonNegInt(p.contractRevision, `${at}.repairPlan.contractRevision`);
@@ -607,7 +662,7 @@ export class TaskStore {
         throw new TaskStoreError("invalid", "mutate update callback must be synchronous (returned a thenable)");
       }
       const next = validateTaskRecord(draft);
-      try { assertContractTransition(current.contract, next.contract); }
+      try { assertContractTransition(current.contract, next.contract); assertEnvironmentTransition(current, next); }
       catch (error) { throw new TaskStoreError("immutable", error instanceof Error ? error.message : String(error)); }
       for (const key of ["version", "id", "root", "ownerSessionId", "createdAt"] as const) {
         if (next[key] !== current[key]) {

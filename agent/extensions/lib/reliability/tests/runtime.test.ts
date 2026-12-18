@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@oh-my-pi/pi-coding-agent";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -8,6 +8,8 @@ import * as zod from "../../../../tooling/node_modules/@oh-my-pi/omptype/src/zod
 import setup from "../../../harness-reliability.ts";
 import type { TaskRecord } from "../types.ts";
 import { maintainabilityCriteria } from "../maintainability.ts";
+import { allowsTask, parseApprovalPolicy } from "../approval-policy.ts";
+import { nativeApprovalBridge } from "../native-approval.ts";
 
 type Handler = (event: any, ctx: ExtensionContext) => any;
 type Entry = { type: "custom"; customType: string; data: unknown } | { type: "message"; id: string; message: { role: "user"; content: string } };
@@ -39,6 +41,26 @@ function fixture() {
     const inspections = new Map<string, unknown>();
     const settledJobs = new Map<string, unknown>();
     const artifacts = new Map<string, string>();
+    const nativeGrants = new Set<string>();
+    const nativeRunner = {
+      grantSessionApproval: (key: string) => nativeGrants.add(key),
+      hasSessionApproval: (key: string) => nativeGrants.has(key),
+      async emitToolCall(event: unknown) {
+        return (await dispatch("tool_call", event)).at(-1);
+      },
+    };
+    const nativeTools = ["bash", "task", "write"].map(name => ({
+      name, runner: nativeRunner, tool: { approval: name === "write" ? "write" : "exec" } as {
+        approval: string; bindApprovalTargets?: (args: unknown) => void;
+      },
+      async execute(toolCallId: string, input: unknown) {
+        const result = await nativeRunner.emitToolCall({ toolName: name, toolCallId, input });
+        if (result?.block) return false;
+        this.tool.bindApprovalTargets?.(result?.input ?? input);
+        return nativeRunner.hasSessionApproval(`${name}\0${this.tool.approval}`);
+      },
+    }));
+    const nativeCall = (name: string, input: unknown = {}) => nativeTools.find(tool => tool.name === name)!.execute(randomUUID(), input);
     const manager = { getSessionId: () => id, getBranch: () => entries, getSessionFile: () => join(base, `${id}.jsonl`), getArtifactPath: async (key: string) => artifacts.get(key) ?? null };
     const context = {
       cwd: root, mode: "print", hasUI: false,
@@ -47,7 +69,7 @@ function fixture() {
       ui: { notify() {} },
     } as unknown as ExtensionContext;
     // Registry peers expose the restricted manager handle, not getBranch().
-    sessions.set(agentId, { session: { sessionManager: { getSessionId: manager.getSessionId, getSessionFile: manager.getSessionFile }, inspectAsyncJob: (jobId: string) => inspections.get(jobId), asyncJobManager: { getJob: (jobId: string) => settledJobs.get(jobId) } } });
+    sessions.set(agentId, { session: { sessionManager: { getSessionId: manager.getSessionId, getSessionFile: manager.getSessionFile }, inspectAsyncJob: (jobId: string) => inspections.get(jobId), asyncJobManager: { getJob: (jobId: string) => settledJobs.get(jobId) }, extensionRunner: nativeRunner, agent: { state: { tools: nativeTools } } } });
     const api = {
       zod, pi: { AgentRegistry: { global: () => ({ get: (key: string) => sessions.get(key) }) } },
       setLabel() {},
@@ -66,11 +88,20 @@ function fixture() {
       if (old === undefined) delete process.env.OMP_HARNESS_STATE_DIR; else process.env.OMP_HARNESS_STATE_DIR = old;
       if (oldStrict === undefined) delete process.env.OMP_HARNESS_STRICT; else process.env.OMP_HARNESS_STRICT = oldStrict;
     }
-    async function emit(name: string, event: any = {}) {
+    async function dispatch(name: string, event: any = {}) {
       if (name === "before_agent_start") event = { systemPrompt: [], prompt: "", reason: "prompt", ...event };
       const results = [];
-      for (const handler of handlers.get(name) ?? []) results.push(await handler(event, context));
+      for (const handler of handlers.get(name) ?? []) {
+        const result = await handler(event, context);
+        if (name === "tool_call" && result?.block) return [result];
+        results.push(result);
+      }
       return results.filter(Boolean);
+    }
+    async function emit(name: string, event: unknown = {}) {
+      if (name !== "tool_call") return dispatch(name, event);
+      const result = await nativeRunner.emitToolCall(event);
+      return result ? [result] : [];
     }
     async function call(params: Record<string, unknown>) {
       const tool = tools.get("harness")!;
@@ -165,7 +196,7 @@ function fixture() {
       return call({ op: "update", requirementId: requirement.id, state: "verified", evidence: [receiptId], links: requirement.links.map(link => ({ ...link, state: "verified", evidence: [receiptId] })) });
     }
     disposers.push(async () => { await emit("session_shutdown"); sessions.delete(agentId); });
-    return { id, agentId, context, entries, emit, call, parsed, current, start, capture, baseline, armTyped, evidenceFor, associate, inspections, settledJobs, artifacts, commands, setJobs: (value: any) => { jobs = value; } };
+    return { id, agentId, context, entries, emit, call, parsed, current, start, capture, baseline, armTyped, evidenceFor, associate, inspections, settledJobs, artifacts, commands, nativeRunner, nativeCall, on: api.on, setJobs: (value: any) => { jobs = value; } };
   }
   return { root, stateDir, runtime };
 }
@@ -216,6 +247,49 @@ describe("harness runtime outcomes", () => {
     expect((await r.call({ op: "baseline", contractRevision: task.contract!.revision, reason })).isError).not.toBe(true);
     expect((await r.current()).contract?.baselineNotApplicableReason).toBe(reason);
     expect(await r.emit("tool_call", { toolName: "write", input: { path: "source.ts" } })).toEqual([]);
+  });
+
+  test("PDF conversion cannot mutate task inputs before baseline assessment", async () => {
+    const f = fixture(); const r = f.runtime({ strict: false });
+    const input = (command: string) => ({ toolName: "bash", toolCallId: randomUUID(), input: { command, cwd: f.root } });
+    const extract = "lab-auto pdf-to-md 'task sheet.pdf' --dpi 120";
+    expect(await r.emit("tool_call", input(extract))).toEqual([]);
+    await r.start();
+    for (const command of [
+      extract,
+      'for file in labs/*/task.pdf; do lab-auto pdf-to-md "$file" --dpi 120; done',
+      'LAB_AUTO_ROOT="$PWD" command "/opt/tools/bin/lab-auto" --root "$PWD" --verbose "convert" 123 --docx report.docx',
+      `lab-auto pdf-to-md --help; ${extract}`,
+    ]) {
+      expect((await r.emit("tool_call", input(command)))[0]).toMatchObject({ block: true, reason: expect.stringContaining("pre-change harness baseline") });
+    }
+    for (const command of ["lab-auto --help", "lab-auto pdf-to-md --help", "lab-auto status", "printf '%s\\n' 'example; lab-auto pdf-to-md task.pdf'"]) {
+      expect(await r.emit("tool_call", input(command))).toEqual([]);
+    }
+    const armed = await r.call({ op: "check", command: extract, cwd: f.root, paths: ["source.ts"] });
+    expect(armed.isError).not.toBe(true);
+    expect((await r.emit("tool_call", input(r.parsed(armed).command)))[0].reason).toContain("cancel that check");
+    expect((await r.call({ op: "cancel_check", reason: "Conversion generates artifacts; run baseline first." })).isError).not.toBe(true);
+
+    await r.baseline();
+    expect(await r.emit("tool_call", input(extract))).toEqual([]);
+  });
+
+  test("baseline recovery preserves generated files without accepting drift as original input", async () => {
+    const f = fixture(); const r = f.runtime();
+    mkdirSync(join(f.root, "report"));
+    expect((await r.call({ op: "start", root: f.root, intent: "Produce a new report", requirements: [{ id: "PDF", text: "Produce and verify report artifacts", paths: ["report"] }] })).isError).not.toBe(true);
+    const artifact = join(f.root, "report", "task.visible.md");
+    const backup = join(dirname(f.root), "task.visible.md");
+    writeFileSync(artifact, "# Verified assignment text\n");
+    const assess = { op: "baseline", contractRevision: 1, reason: "This new report has no pre-existing test suite." };
+    const rejected = await r.call(assess);
+    expect(r.parsed(rejected)).toContain("Task inputs already changed");
+    renameSync(artifact, backup);
+    expect((await r.call(assess)).isError).not.toBe(true);
+    renameSync(backup, artifact);
+    expect(await r.emit("tool_call", { toolName: "write", input: { path: "report/report.md" } })).toEqual([]);
+    expect(readFileSync(artifact, "utf8")).toBe("# Verified assignment text\n");
   });
 
   test("actual passing consumer checks allow completion; later edits revoke it", async () => {
@@ -577,6 +651,42 @@ test("amending a planned behavior after arming prevents starting a stale typed c
   expect((await r.emit("tool_call", { toolName: "bash", toolCallId: randomUUID(), input: { command: armed.command, cwd: f.root } }))[0]?.block).toBe(true);
 });
 
+test("local impact distinguishes nested assessments from flat input and stale revisions", async () => {
+  const f = fixture(), r = f.runtime();
+  await r.call({ op: "start", root: f.root, intent: "Local report", requirements: [
+    { id: "ISU9", text: "Check report", paths: ["source.ts"] },
+  ] });
+  const task = await r.current();
+  const request = { op: "impact", taskId: task.id, contractRevision: 1 };
+  const impact = { requirementId: "ISU9", revision: 1, scope: "local" as const, reason: "Only report inputs", stages: [], contracts: [], lifecycle: [] };
+  expect(r.parsed(await r.call({ ...request, ...impact }))).toContain("nested impact");
+  for (const invalid of [{ taskId: randomUUID() }, { contractRevision: 2 }, { impact: { ...impact, revision: 2 } }]) {
+    expect((await r.call({ ...request, impact, ...invalid })).isError).toBe(true);
+  }
+  const worker = f.runtime({ kind: "sub", parentId: r.agentId });
+  expect((await worker.call({ ...request, impact })).isError).toBe(true);
+  expect((await r.current()).revision).toBe(task.revision);
+  expect(r.parsed(await r.call({ ...request, impact }))).toEqual({ impact });
+  expect((await r.current()).contract!.impacts).toEqual([impact]);
+  const edit = { toolName: "write", input: { path: "source.ts", content: "report" } };
+  expect((await r.emit("tool_call", edit))[0].reason).toContain("baseline");
+  await r.call({ op: "baseline", contractRevision: 1, reason: "New local report has no existing executable test suite." });
+  expect(await r.emit("tool_call", edit)).toEqual([]);
+});
+
+test("pause invalidates approval when a concurrent note advances the cleanup predecessor", async () => {
+  const r = fixture().runtime();
+  await r.start();
+  const event = { toolName: "bash", input: { command: "ssh example.invalid sh deploy.sh" } };
+  const digest = (await r.emit("tool_call", event))[0].reason.match(/approve-mutation ([a-f0-9]{64})/)[1];
+  Object.assign(r.context, { mode: "tui", hasUI: true, ui: { notify() {}, confirm: async () => true } });
+  await r.commands.get("harness-approve")!.handler(digest, r.context);
+  const results = await Promise.all([r.call({ op: "pause", reason: "Waiting" }), r.call({ op: "note", nextAction: "Reconsider target" })]);
+  for (const result of results) expect(result.isError).not.toBe(true);
+  await r.call({ op: "resume" });
+  expect((await r.emit("tool_call", event))[0].reason).toContain("approve-mutation");
+});
+
 test("browser JUnit attachments resolve from the report directory, not the command cwd", async () => {
   const f = fixture(), r = f.runtime();
   const task = await r.start();
@@ -603,6 +713,9 @@ test("browser JUnit attachments resolve from the report directory, not the comma
   // report file (playwright/lib/runner/index.js:4630-4633).
   const attachments = images.map(path => `[[ATTACHMENT|${relative(dirname(armed.reportPath), path)}]]`).join("\n");
   writeFileSync(armed.reportPath, `<testsuite tests="1"><testcase classname="journey.spec.cjs" name="keyboard save across viewports"><properties><property name="url" value="${url}"/><property name="input" value="keyboard"/></properties><system-out>${attachments}</system-out></testcase></testsuite>`);
+  // This fixture tests attachment resolution, not filesystem clock granularity.
+  const observedAt = Math.ceil(Date.now() / 1000) + 1;
+  for (const artifact of [armed.reportPath, ...images]) utimesSync(artifact, observedAt, observedAt);
   // This is a synthetic parser fixture, not actual browser evidence. Set its
   // fresh timestamps explicitly: filesystem clock ticks can precede Date.now().
   const fixtureTime = new Date();
@@ -857,6 +970,248 @@ test("remote writes need operator confirmation, expire on contract changes and c
   expect((await r.emit("tool_call", { toolName: "bash", input: { command: `sqlite3 ${f.stateDir}/tasks.sqlite 'UPDATE tasks SET status=complete'` } }))[0].reason).toContain("harness-owned");
 });
 
+test("/approveall approves only displayed exact requests once after resume", async () => {
+  for (const scenario of ["paused", "new request", "large batch"]) {
+    const paused = scenario === "paused", large = scenario === "large batch";
+    const f = fixture(), r = f.runtime(); await r.start();
+    const event = (script: string) => ({ toolName: "bash", input: { command: `ssh prod sh ${script}`, cwd: f.root } });
+    const first = event("first.sh"), future = event("future.sh"), stale = event("stale.sh");
+    const queued = [first, event("second.sh"), ...Array.from({ length: large ? 18 : 0 }, (_, i) => event(`extra-${i}.sh`))];
+    for (const request of [stale, ...Array.from({ length: large ? 19 : 0 }, (_, i) => event(`stale-${i}.sh`))]) {
+      expect((await r.emit("tool_call", request))[0].reason).toContain("approve-mutation");
+    }
+    await r.call({ op: "note", nextAction: "Move on to the reviewed scripts" });
+    for (const request of queued) expect((await r.emit("tool_call", request))[0].reason).toContain("approve-mutation");
+    if (paused) await r.call({ op: "pause", reason: "Waiting for operator" });
+    const previews: string[] = [];
+    const { promise: opened, resolve: showConfirmation } = Promise.withResolvers<void>();
+    const { promise: answer, resolve: confirm } = Promise.withResolvers<boolean>();
+    Object.assign(r.context, { mode: "tui", hasUI: true, ui: { notify() {},
+      editor: async (_title: string, message: string) => { previews.push(message); return message; },
+      confirm: () => { showConfirmation(); return answer; },
+    } });
+    const approving = r.commands.get("approveall")!.handler("review", r.context);
+    await Promise.race([opened, approving]);
+    expect(previews).toHaveLength(1);
+    for (const { input } of queued) expect(previews[0]).toContain(JSON.stringify({ tool: "bash", input }));
+    expect(previews[0]).not.toContain(stale.input.command);
+    if (!paused) {
+      const refusal = (await r.emit("tool_call", future))[0];
+      expect(refusal.block).toBe(true);
+      expect(refusal.reason).toContain("approve-mutation");
+    }
+    confirm(true);
+    await approving;
+    if (paused) {
+      for (const request of queued) expect((await r.emit("tool_call", request))[0].block).toBe(true);
+      await r.call({ op: "resume" });
+    }
+    for (const request of [stale, future, { ...first, input: { ...first.input, timeout: 1 } }]) {
+      expect((await r.emit("tool_call", request))[0].block).toBe(true);
+    }
+    if (large) {
+      const refusal = (await r.emit("tool_call", future))[0];
+      const digest = refusal.reason.match(/approve-mutation ([a-f0-9]{64})/)?.[1];
+      expect(digest).toBeDefined();
+      await r.commands.get("harness")!.handler(`approve-mutation ${digest}`, r.context);
+      expect(await r.emit("tool_call", future)).toEqual([]);
+      expect((await r.emit("tool_call", future))[0].block).toBe(true);
+    }
+    for (const request of queued) {
+      expect(await r.emit("tool_call", request)).toEqual([]);
+      expect((await r.emit("tool_call", request))[0].block).toBe(true);
+    }
+  }
+});
+
+test("/approveall rejects denial and invalidated batches without partial approval", async () => {
+  for (const scenario of ["declined", "changed", "cancelled review", "edited review", "headless", "foreign owner"]) {
+    const f = fixture(), r = f.runtime(); const original = await r.start();
+    const requests = ["first", "second"].map(name => ({ toolName: "bash", input: { command: `ssh prod sh ${name}.sh`, cwd: f.root } }));
+    for (const request of requests) expect((await r.emit("tool_call", request))[0].block).toBe(true);
+    let dialogs = 0;
+    const notices: string[] = [];
+    Object.assign(r.context, { mode: "tui", hasUI: scenario !== "headless", ui: { notify: (message: string) => notices.push(message),
+      editor: async (_title: string, text: string) => scenario === "cancelled review" ? undefined : scenario === "edited review" ? text + "changed" : text,
+      confirm: async () => {
+        dialogs++;
+        if (scenario === "changed") {
+          await r.call({ op: "note", nextAction: "Task context changed while reviewing" });
+          expect((await r.emit("tool_call", requests[1]))[0].block).toBe(true);
+        }
+        return scenario !== "declined";
+      },
+    } });
+    if (scenario === "foreign owner") {
+      await r.call({ op: "pause", reason: "Ownership transfer" });
+      const current = await r.current();
+      const result = await f.runtime().call({ op: "claim", taskId: original.id, revision: current.revision });
+      expect(result.isError).not.toBe(true);
+    }
+    await r.commands.get("approveall")!.handler("review", r.context);
+    expect(dialogs).toBe(scenario === "declined" || scenario === "changed" ? 1 : 0);
+    if (scenario === "changed") expect(notices).toEqual(["Mutation request or its context changed during confirmation; nothing was approved."]);
+    for (const request of requests) expect((await r.emit("tool_call", request))[0].block).toBe(true);
+  }
+
+  const f = fixture(), r = f.runtime(); const original = await r.start();
+  const first = { toolName: "bash", input: { command: "ssh example.invalid sh task-a.sh", cwd: f.root } };
+  const second = { toolName: "bash", input: { command: "ssh example.invalid sh task-b.sh", cwd: f.root } };
+  expect((await r.emit("tool_call", first))[0].block).toBe(true);
+  await r.call({ op: "pause", reason: "Switching tasks" });
+  expect((await r.start()).id).not.toBe(original.id);
+  expect((await r.emit("tool_call", second))[0].block).toBe(true);
+  Object.assign(r.context, { mode: "tui", hasUI: true, ui: { notify() {},
+    editor: async (_title: string, text: string) => {
+      expect(text).toContain(second.input.command);
+      expect(text).not.toContain(first.input.command);
+      return text;
+    },
+    confirm: async () => true,
+  } });
+  await r.commands.get("approveall")!.handler("review", r.context);
+  expect(await r.emit("tool_call", second)).toEqual([]);
+  await r.call({ op: "pause", reason: "Return to original task" });
+  expect((await r.call({ op: "attach", taskId: original.id })).isError).not.toBe(true);
+  expect((await r.call({ op: "resume" })).isError).not.toBe(true);
+  expect((await r.emit("tool_call", first))[0].block).toBe(true);
+});
+
+test("/approveall admits later eligible requests only in the opted-in session", async () => {
+  const f = fixture(), r = f.runtime();
+  const command = (script: string) => ({ toolName: "bash", input: { command: `ssh example.invalid sh ${script}`, cwd: f.root } });
+  const initiallyQueued = command("first.sh"), later = command("later.sh");
+  await r.start();
+  expect((await r.emit("tool_call", initiallyQueued))[0].reason).toContain("approve-mutation");
+  await r.commands.get("approveall")!.handler("", r.context);
+  expect((await r.emit("tool_call", initiallyQueued))[0].reason).toContain("approve-mutation");
+
+  Object.assign(r.context, { mode: "tui", hasUI: true });
+  await r.commands.get("approveall")!.handler("", r.context);
+  expect((await r.emit("tool_call", { toolName: "write", input: { path: "../outside.txt", content: "blocked" } }))[0].reason).toContain("outside task root");
+  expect(await r.nativeCall("write", { path: "../outside.txt", content: "blocked" })).toBe(false);
+  expect(await r.emit("tool_call", initiallyQueued)).toEqual([]);
+  expect(await r.emit("tool_call", later)).toEqual([]);
+  expect(await r.emit("tool_call", later)).toEqual([]);
+  expect(await r.nativeCall("bash", later.input)).toBe(true);
+  const notices: string[] = [];
+  Object.assign(r.context.ui, { notify: (message: string) => notices.push(message) });
+  await r.commands.get("approveall")!.handler("review", r.context);
+  expect(notices).toEqual(["No current mutation requests to approve."]);
+  await r.call({ op: "pause", reason: "Switching tasks" });
+  expect((await r.emit("tool_call", later))[0].reason).toContain("active task owner");
+  const next = await r.call({ op: "start", root: f.root, intent: "Repair layout", nonGoals: ["Do not change saved admin content"], requirements: [{ id: "A", text: "Layout is fixed without content changes", paths: ["source.ts"] }] });
+  expect(next.isError).not.toBe(true);
+  expect(await r.emit("tool_call", command("next-task.sh"))).toEqual([]);
+  expect((await r.emit("tool_call", { toolName: "bash", input: { command: "ssh example.invalid sqlite3 shop.db 'UPDATE catalog SET body=1'" } }))[0].reason).toContain("non-goals");
+  expect((await r.emit("tool_call", { toolName: "bash", input: { command: `sqlite3 ${f.stateDir}/tasks.sqlite 'UPDATE tasks SET status=complete'` } }))[0].reason).toContain("harness-owned");
+
+  const other = f.runtime(); await other.start();
+  expect((await other.emit("tool_call", later))[0].reason).toContain("approve-mutation");
+  const worker = f.runtime({ kind: "sub", parentId: r.context.agent.id });
+  Object.assign(worker.context, { mode: "tui", hasUI: true });
+  await worker.commands.get("approveall")!.handler("", worker.context);
+  expect((await worker.emit("tool_call", later))[0].reason).toContain("active task owner");
+  await r.emit("session_shutdown");
+  expect((await r.emit("tool_call", later))[0].reason).toContain("approve-mutation");
+});
+
+test("/harnessapprove previews a free-form rule and admits only matching requests", async () => {
+  const f = fixture(), r = f.runtime(); await r.start();
+  const event = (script: string) => ({ toolName: "bash", input: { command: `ssh example.invalid sh ${script}`, cwd: f.root } });
+  const allowed = event("allowed.sh"), excluded = event("excluded.sh");
+  const compiled = JSON.stringify({ allow: [{ tool: "bash", command: allowed.input.command }, { tool: "bash", command: excluded.input.command }], deny: [{ tool: "bash", command: excluded.input.command }] });
+  let answer = false, output = compiled;
+  const previews: string[] = [];
+  Object.assign(r.context, { mode: "tui", hasUI: true,
+    runEphemeralTurn: async (request: { promptText: string; tools: unknown }) => {
+      expect(request.promptText).toContain("Разреши точную проверочную команду");
+      expect(request.tools).toBe(false);
+      return { replyText: output };
+    },
+    ui: { notify() {}, editor: async (_title: string, preview: string) => { previews.push(preview); return preview; }, confirm: async () => answer },
+  });
+  const condition = "Разреши точную проверочную команду, ничего больше";
+  const run = (args: string) => r.commands.get("harnessapprove")!.handler(args, r.context);
+  await run(condition);
+  expect(previews[0]).toContain(allowed.input.command);
+  expect((await r.emit("tool_call", allowed))[0].reason).toContain("approve-mutation");
+  answer = true;
+  await run(condition);
+  expect(await r.emit("tool_call", allowed)).toEqual([]);
+  let probeFails = true;
+  r.on("tool_call", event => probeFails && event.toolName === "omp_harness_effective_input_probe" ? { block: true } : undefined);
+  await r.emit("session_switch", { reason: "resume" });
+  expect((await r.emit("tool_call", allowed))[0].reason).toContain("approve-mutation");
+  expect(await r.emit("tool_call", { toolName: "bash", input: { command: "printf ok", cwd: f.root } })).toEqual([]);
+  probeFails = false;
+  await run("");
+  expect(await r.emit("tool_call", allowed)).toEqual([]);
+  await r.commands.get("approveall")!.handler("", r.context);
+  for (const request of [excluded, event("unlisted.sh"), { ...allowed, input: { ...allowed.input, command: `${allowed.input.command}; echo changed` } }]) {
+    expect((await r.emit("tool_call", request))[0].reason).toContain("approve-mutation");
+  }
+  output = '{"unsupported":true}';
+  await run(condition);
+  output = '{"allow":[{"tool":"bash"}],"deny":null}';
+  await run(condition);
+  expect((await r.emit("tool_call", excluded))[0].reason).toContain("approve-mutation");
+  expect(previews).toHaveLength(2);
+  expect(await r.emit("tool_call", allowed)).toEqual([]);
+  r.on("tool_call", event => event.toolName === "bash" && event.input.command === allowed.input.command ? { input: excluded.input } : undefined);
+  expect((await r.emit("tool_call", allowed))[0].reason).toContain("no longer matches the effective request");
+  await r.emit("session_shutdown");
+  expect((await r.emit("tool_call", allowed))[0].reason).toContain("approve-mutation");
+  await run('{"allow":[{"tool":"bash"}]}');
+  await run("off");
+  expect((await r.emit("tool_call", allowed))[0].reason).toContain("approve-mutation");
+});
+
+test("/approveall toggles its automatic grants without revoking manual grants", async () => {
+  const f = fixture(), r = f.runtime(); await r.start();
+  const request = { toolName: "bash", input: { command: "ssh example.invalid sh sample.sh", cwd: f.root } };
+  Object.assign(r.context, { mode: "tui", hasUI: true });
+  const toggle = () => r.commands.get("approveall")!.handler("", r.context);
+  r.nativeRunner.grantSessionApproval("edit\0write");
+  await toggle();
+  expect(await r.emit("tool_call", request)).toEqual([]);
+  expect(await r.nativeCall("bash", request.input)).toBe(true);
+  expect(await r.nativeCall("task")).toBe(true);
+  await toggle();
+  expect((await r.emit("tool_call", request))[0].reason).toContain("approve-mutation");
+  expect(await r.nativeCall("bash", { command: "true" })).toBe(false);
+  expect(await r.nativeCall("task")).toBe(false);
+  expect(r.nativeRunner.hasSessionApproval("edit\0write")).toBe(true);
+});
+
+test("task clauses deny only possible matches and check every child in a batch", () => {
+  const rule = parseApprovalPolicy('{"allow":[{"agent":"scout"},{"agent":"reviewer"}],"deny":[{"agent":"reviewer","model":"restricted"}]}', "task");
+  expect(allowsTask(rule, { agent: "scout" })).toBe(true);
+  expect(allowsTask(rule, { agent: "reviewer" })).toBe(false);
+  expect(allowsTask(rule, { agent: "reviewer", model: "alternate" })).toBe(true);
+  expect(allowsTask(rule, { tasks: [{ agent: "scout" }, { agent: "reviewer", model: "restricted" }] })).toBe(false);
+  expect(allowsTask(rule, { tasks: [{ agent: "scout" }, { agent: "reviewer", model: "alternate" }] })).toBe(true);
+});
+
+test("native task compatibility requires the consumed approval subject", async () => {
+  type ProbeTool = { name: string; bindApprovalTargets?: (args: unknown) => void };
+  type ProbeRunner = { emitToolCall(): Promise<{ input: unknown }>; hasSessionApproval(key: string): boolean };
+  for (const [key, supported] of [["task:exec", false], ["other\0exec", false], ["task\0exec", true]] as const) {
+    class Wrapper {
+      constructor(private readonly tool: ProbeTool, readonly runner: ProbeRunner) {}
+      get name() { return this.tool.name; }
+      async execute() {
+        const { input } = await this.runner.emitToolCall();
+        this.tool.bindApprovalTargets?.(input);
+        this.runner.hasSessionApproval(key);
+      }
+    }
+    const runner = { emitToolCall: async () => ({ input: {} }), hasSessionApproval: () => false };
+    const wrapper = new Wrapper({ name: "task" }, runner);
+    expect(await nativeApprovalBridge().verifyTaskBinding({ extensionRunner: runner, agent: { state: { tools: [wrapper] } } })).toBe(supported);
+  }
+});
+
 test("operator approval survives pause and resume without authorizing paused execution", async () => {
   for (const approvalPoint of ["active", "paused", "resumed"]) {
     const f = fixture(), r = f.runtime(); await r.start();
@@ -950,6 +1305,19 @@ test("operator approval survives recording the next user turn without authorizin
   }
 });
 
+test("/harness-approve aliases exact mutation approval without widening scope", async () => {
+  const f = fixture(), r = f.runtime(); await r.start();
+  const event = { toolName: "bash", input: { command: "ssh prod sh deploy.sh", cwd: f.root } };
+  const blocked = (await r.emit("tool_call", event))[0];
+  const digest = blocked.reason.match(/approve-mutation ([a-f0-9]{64})/)[1];
+  let confirmations = 0;
+  Object.assign(r.context, { mode: "tui", hasUI: true, ui: { notify() {}, confirm: async () => { confirmations++; return true; } } });
+  await r.commands.get("harness-approve")!.handler(digest, r.context);
+  expect(confirmations).toBe(1);
+  expect(await r.emit("tool_call", event)).toEqual([]);
+  expect((await r.emit("tool_call", event))[0].block).toBe(true);
+});
+
 test("paused mutation requests reject denial and intervening context changes", async () => {
   for (const invalidation of ["denial", "revision", "cwd", "no-ui", "session-clear", "task-switch", "owner-transfer"]) {
     const f = fixture(), r = f.runtime();
@@ -978,6 +1346,40 @@ test("paused mutation requests reject denial and intervening context changes", a
   }
 });
 
+test("returning to a session requires a fresh exact mutation approval", async () => {
+  const f = fixture(), r = f.runtime(); await r.start();
+  const request = { toolName: "bash", input: { command: "ssh prod sh deploy.sh", cwd: f.root } };
+  let confirmations = 0;
+  Object.assign(r.context, { hasUI: true, ui: { notify() {}, confirm: async () => { confirmations++; return true; } } });
+  const code = async () => (await r.emit("tool_call", request))[0].reason.match(/approve-mutation ([a-f0-9]{64})/)?.[1];
+  const approve = (digest: string) => r.commands.get("harness")!.handler(`approve-mutation ${digest}`, r.context);
+  const initial = await code();
+  expect(initial).toBeDefined();
+  await approve(initial!);
+  await r.emit("session_switch", { reason: "resume" });
+  await r.emit("session_switch", { reason: "resume" });
+  const fresh = await code();
+  expect(fresh).toBeDefined();
+  await approve(fresh!);
+  expect(confirmations).toBe(2);
+  expect(await r.emit("tool_call", request)).toEqual([]);
+});
+
+test("exact mutation approval does not report success when its entry is cleared before commit", async () => {
+  const f = fixture(), r = f.runtime(); await r.start();
+  const request = { toolName: "bash", input: { command: "ssh prod sh deploy.sh", cwd: f.root } };
+  const initial = (await r.emit("tool_call", request))[0].reason;
+  const digest = initial.match(/approve-mutation ([a-f0-9]{64})/)[1];
+  const notifications: string[] = [];
+  Object.assign(r.context, { hasUI: true, ui: { notify: (message: string) => notifications.push(message),
+    confirm: () => { queueMicrotask(() => queueMicrotask(() => { void r.emit("session_clear"); })); return true; } } });
+  await r.commands.get("harness")!.handler(`approve-mutation ${digest}`, r.context);
+  expect(notifications.some(message => message.includes("Approval recorded"))).toBe(false);
+  const next = (await r.emit("tool_call", request))[0].reason;
+  expect(next).toContain("approve-mutation");
+  expect(next).not.toContain(digest);
+});
+
 test("pending operator requests and confirmed exact retries have no wall-clock expiration", async () => {
   const f = fixture(), r = f.runtime(); await r.start();
   const event = { toolName: "bash", input: { command: "ssh prod sh deploy.sh", cwd: f.root } };
@@ -986,13 +1388,15 @@ test("pending operator requests and confirmed exact retries have no wall-clock e
   let confirmations = 0;
   let answer!: (value: boolean) => void;
   const decision = new Promise<boolean>(resolve => { answer = resolve; });
+  const entered = Promise.withResolvers<void>();
   Object.assign(r.context, { hasUI: true,
-    ui: { notify() {}, confirm: () => { confirmations++; return decision; } } });
+    ui: { notify() {}, confirm: () => { confirmations++; entered.resolve(); return decision; } } });
   const realNow = Date.now;
   let elapsed = 30 * 24 * 60 * 60 * 1000;
   try {
     Date.now = () => realNow() + elapsed;
     const confirming = r.commands.get("harness")!.handler(`approve-mutation ${digest}`, r.context);
+    await Promise.race([entered.promise, confirming]);
     expect(confirmations).toBe(1);
     elapsed *= 2;
     answer(true);
@@ -1013,9 +1417,11 @@ test("mutation confirmation cannot approve a request replaced while the dialog i
     let answer!: (value: boolean) => void;
     const decision = new Promise<boolean>(resolve => { answer = resolve; });
     let confirmations = 0;
-    Object.assign(r.context, { hasUI: true, ui: { notify() {}, confirm: () => { confirmations++; return decision; } } });
+    const entered = Promise.withResolvers<void>();
+    Object.assign(r.context, { hasUI: true, ui: { notify() {}, confirm: () => { confirmations++; entered.resolve(); return decision; } } });
     const command = r.commands.get("harness")!;
     const confirming = command.handler(`approve-mutation ${digest}`, r.context);
+    await Promise.race([entered.promise, confirming]);
     await command.handler(`approve-mutation ${digest}`, r.context);
     expect(confirmations).toBe(1);
     if (invalidation === "session-clear") await r.emit("session_clear");
@@ -1077,6 +1483,26 @@ test("strict scope rejects opaque shell and unreviewed or newly amended requests
   await fresh.emit("agent_end", end({ ...submission, sources: [{ ...submission.sources[0], items }] }));
   expect((await owner.current()).coverageReviews?.at(-1)?.assessment?.verdict).toBe("covered");
   expect((await owner.emit("tool_call", write))[0].reason).toContain("repair_plan");
+  const behavior = { requirementId: "AC-1", revision: 1, surface: "none", journey: "Fixture exercises the saved layout", assertions: [{ id: "layout", kind: "test", description: "Compare saved layout", testId: '["consumer","consumer observes increment"]' }], states: [] };
+  expect((await owner.call({ op: "behavior", contractRevision: 1, behavior })).isError).not.toBe(true);
+  const repairPlan = { contractRevision: 1, findingIds: [finding.id], symptom: "Saved content below BUY", cause: "Fixture reports wrong layout order", evidence: [text], change: "Restore the layout", preserves: ["Saved content"], checks: [{ requirementId: "AC-1", assertionIds: ["layout"] }] };
+  expect((await owner.call({ op: "repair_plan", repairPlan })).isError).not.toBe(true);
+  Object.assign(owner.context, { mode: "tui", hasUI: true });
+  await owner.commands.get("approveall")!.handler("", owner.context);
+  expect((await owner.emit("tool_call", { toolName: "bash", input: { command: "node opaque-script.js" } }))[0].reason).toContain("approve-mutation");
+  const command = "node opaque-script.js";
+  const request = { toolName: "bash", input: { command } };
+  const notices: string[] = [];
+  Object.assign(owner.context, { ui: { notify: (message: string) => notices.push(message),
+    editor: async (_title: string, preview: string) => preview, confirm: async () => true } });
+  await owner.commands.get("harnessapprove")!.handler(JSON.stringify({ allow: [{ tool: "bash", command }] }), owner.context);
+  expect(notices).toContain("harness approval rule installed for this session.");
+  const refusal = (await owner.emit("tool_call", request))[0].reason;
+  expect(refusal).toContain("approve-mutation");
+  const digest = refusal.match(/approve-mutation ([a-f0-9]{64})/)![1];
+  await owner.commands.get("harness")!.handler(`approve-mutation ${digest}`, owner.context);
+  expect(await owner.emit("tool_call", request)).toEqual([]);
+  expect((await owner.emit("tool_call", request))[0].reason).toContain("approve-mutation");
   entries.push({ type: "message", id: "amendment", message: { role: "user", content: "Also verify mobile and desktop." } });
   expect((await owner.emit("tool_call", write))[0].reason).toContain("Independent intake");
 });

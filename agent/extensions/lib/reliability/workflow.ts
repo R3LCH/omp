@@ -226,6 +226,9 @@ export function completionProblems(
   if (isBlank(task.root) || !path.isAbsolute(task.root)) {
     problems.push(`task: root ${quote(task.root)} is not an absolute path, so paths cannot be checked`);
   }
+  for (const environment of task.testEnvironments ?? []) {
+    if (environment.state !== "cleaned") problems.push(`owned test environment ${environment.id}: ${environment.state}; finish requires actual successful cleanup`);
+  }
   const allReceipts = list(task.receipts);
   for (const id of duplicateIds(allReceipts)) problems.push(`task: duplicate receipt id ${id}`);
   if (allReceipts.some(receipt => isBlank(receipt?.id))) problems.push("task: a receipt has a blank id");
@@ -400,6 +403,9 @@ function capsuleSections(task: TaskRecord): CapsuleSection[] {
     { noun: "non-goals", title: "## Non-goals", items: list(task.nonGoals).map(goal => `- ${clip(goal)}`) },
     { noun: "requirements", title: "## Acceptance criteria", items: requirements },
     { noun: "open findings", title: "## Open findings", items: openFindings },
+    ...(task.testEnvironments?.length ? [{ noun: "test environments", title: "## Owned test environments", items: task.testEnvironments.map(item =>
+      `- ${item.id} kind=${item.kind} owner=${clip(item.ownerSessionId)} state=${item.state} attempts=${item.attempts.length}` +
+      (item.attempts.at(-1)?.errors.length ? ` errors=${joined(item.attempts.at(-1)!.errors)}` : "")) }] : []),
     { noun: "decisions", title: "## Decisions", items: decisions },
     {
       noun: "principles",

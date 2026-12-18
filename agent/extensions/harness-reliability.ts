@@ -6,7 +6,7 @@ import { TaskStore } from "./lib/reliability/store.ts";
 import { completionProblems, renderCapsule } from "./lib/reliability/workflow.ts";
 import { architectureProblems, inspectProject, loadPolicy, mapProject } from "./lib/reliability/project.ts";
 import { evaluateResult, receiptFresh, snapshot, snapshotEqual } from "./lib/reliability/evidence.ts";
-import type { BehaviorEvidence, CheckKind, CheckSpecification, Finding, NavigationObservation, ProjectPolicy, Receipt, RequestSource, Requirement, ReviewAssessment, Snapshot, TaskRecord, TestReport } from "./lib/reliability/types.ts";
+import type { BehaviorEvidence, CheckKind, CheckSpecification, Finding, NavigationObservation, ProjectPolicy, Receipt, RequestSource, Requirement, ReviewAssessment, Snapshot, TaskRecord, TestEnvironmentCleanup, TestReport } from "./lib/reliability/types.ts";
 import { acknowledgeWorker, amendRequirements, assignWorkers, contractRevisions, createContract, requestSource, sourceReference, workerAccessProblem } from "./lib/reliability/contracts.ts";
 import { parseReferencePaths, parseRenamePaths, setImpact } from "./lib/reliability/impact.ts";
 import { behaviorDigest, collectBehaviorEvidence, compileBehaviorClaims, setBehaviorPlan } from "./lib/reliability/behavior.ts";
@@ -20,15 +20,47 @@ import { assessVerificationReadiness, normalizeTestIdentifier, runnerCommand, ve
 import { computeMutationDigest, evaluateMutation } from "./lib/reliability/mutation-guard.ts";
 import { runBrowserScenario, validateBrowserScenario } from "./lib/reliability/browser-evidence.ts";
 import { runScopedExecution } from "./lib/reliability/execution.ts";
+import { TestEnvironments } from "./lib/reliability/test-environments.ts";
 import { coverageBinding, coverageProblems, parseCoverageAssessment } from "./lib/reliability/request-coverage.ts";
 import type { CoverageReview } from "./lib/reliability/request-coverage.ts";
+import { allowsHarness, allowsTask, approvalCompilerPrompt, parseApprovalPolicy } from "./lib/reliability/approval-policy.ts";
+import type { ApprovalDomain, ApprovalPolicy } from "./lib/reliability/approval-policy.ts";
+import { nativeApprovalBridge } from "./lib/reliability/native-approval.ts";
 
 const MARKER = "omp.reliability.task";
 const GOLDFISH = /^(?:_r\.)?egm-(?:codebase-details|comprehension|design|implementation-readiness|inventive-catalyst|structural|style|zoom-out)(?:\.|$)/;
-const POLICY = "Before substantive local edits, use harness start with the approved acceptance criteria, relevant source/test paths and integration links. Read the referenced principles. Use harness check to arm evidence, then execute the EXACT returned command/cwd using native bash; do not substitute a self-authored success claim. Report every noticed defect through harness finding; the owner triages and repairs authorized defects or creates an owned follow-up. Workers do not mark the parent's task complete. The owner uses harness finish only after integration and current evidence; pause with a concrete reason when blocked or answering a progress question. Read-only research needs no task record. Goldfish reviews remain isolated.";
+const POLICY = "Before substantive local edits, use harness start with the approved acceptance criteria, relevant source/test paths and integration links. Read the referenced principles. Use harness check to arm evidence, then execute the EXACT returned command/cwd using native bash; do not substitute a self-authored success claim. Before starting disposable Docker/Compose or process test services, use harness environment begin and apply its issued ownership label/project/marker; register process leaders before verification. Finite checks and pause/finish/session termination stop only those owned resources; cleanup failures remain incomplete and visible. Report every noticed defect through harness finding; the owner triages and repairs authorized defects or creates an owned follow-up. Workers do not mark the parent's task complete. The owner uses harness finish only after integration and current evidence; pause with a concrete reason when blocked or answering a progress question. Read-only research needs no task record. Goldfish reviews remain isolated.";
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" ? value as Record<string, unknown> : {};
+}
+// Identify literal converter calls at shell command boundaries, without inspecting quoted prose.
+function writesLabConversion(command: string): boolean {
+  if (!command.includes("lab-auto")) return false;
+  const words = command.replace(/\\\n/g, "").match(/#[^\n]*|(?:\\[^\n]|'[^']*'|"(?:\\[^\n]|[^"\\])*"|[^\s;&|()'"\\])+|[;&|()\n]/g) ?? [];
+  const literal = (word = "") => word.replace(/^(['"])(.*)\1$/, "$2");
+  let head = true;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (/^[;&|()\n]$/.test(word)) { head = true; continue; }
+    if (!head || word.startsWith("#")) continue;
+    if (/^(?:do|then|else|elif|if|while|until|command|env|exec|!)$/.test(word) || /^\w+=/.test(word)) continue;
+    head = false;
+    if (!/(?:^|\/)lab-auto$/.test(literal(word))) continue;
+    let arg = i + 1;
+    while (arg < words.length) {
+      if (literal(words[arg]) === "--root" && words[arg + 1] && !/^[;&|()\n]$/.test(words[arg + 1])) arg += 2;
+      else if (/^(?:--root=.+|--verbose|-v)$/.test(literal(words[arg]))) arg++;
+      else break;
+    }
+    if (/^(?:convert|pdf-to-md)$/.test(literal(words[arg])) && literal(words[arg + 1]) !== "--help") return true;
+  }
+  return false;
+}
+
+function needsBaseline(current: TaskRecord | undefined): boolean {
+  const contract = current?.contract;
+  return !!contract?.baselineRequired && !contract.baselines?.length && !contract.baselineNotApplicableReason;
 }
 function inside(root: string, path: string): boolean {
   const rel = relative(root, path);
@@ -73,10 +105,14 @@ export default function (pi: ExtensionAPI) {
   let inherited = false;
   let settlementRequired = false;
   const reads = new Map<string, string>();
-  type Armed = { taskId: string; command: string; cwd: string; paths: string[]; kind: CheckKind; revisions?: Record<string, number>; specification?: CheckSpecification; candidateId?: string };
+  type Armed = { taskId: string; command: string; cwd: string; paths: string[]; kind: CheckKind; revisions?: Record<string, number>; specification?: CheckSpecification; candidateId?: string; testEnvironmentIds?: string[] };
   let armed: Armed | undefined;
   const flights = new Map<string, Armed & { before: Snapshot; startedAt: string; sessionId: string }>();
   const navigationFlights = new Map<string, { taskId: string; file: string; symbol: string; before: Snapshot }>();
+  const testEnvironments = new TestEnvironments();
+  const environmentCleanups = new Map<string, Promise<TestEnvironmentCleanup>>();
+  const environmentReceipts = new Set<string>();
+  const environmentSessions = new Set<string>();
   const renameFlights = new Map<string, { taskId: string; key: string; source: Snapshot }>();
   const renamePreviews = new Map<string, Snapshot>();
   let reviewBinding: { taskId: string; reviewId: string; allowed: string[]; coverage?: true } | undefined;
@@ -85,6 +121,20 @@ export default function (pi: ExtensionAPI) {
     state: "pending" | "confirming" | "approved";
   };
   const pendingMutations = new Map<string, PendingMutation>();
+  type SessionApproval = {
+    all?: object; harness?: ApprovalPolicy | null; task?: ApprovalPolicy | null;
+  };
+  const approvalSessions = new Map<string, SessionApproval>();
+  const approvalDrafts = new Map<string, AbortController>();
+  const nativeApproval = nativeApprovalBridge();
+  function approvals(ctx: ExtensionContext): SessionApproval {
+    const id = sessionId(ctx);
+    const existing = approvalSessions.get(id);
+    if (existing) return existing;
+    const state: SessionApproval = {};
+    approvalSessions.set(id, state);
+    return state;
+  }
   let approvalCwd: string | undefined;
   const mutationBinding = (current: TaskRecord, ctx: ExtensionContext) => JSON.stringify([
     sessionId(ctx), current.id, current.ownerSessionId, current.root, current.contract?.revision, ctx.cwd,
@@ -156,6 +206,58 @@ export default function (pi: ExtensionAPI) {
     const session = registry.get(agentId)?.session;
     if (agentId === ctx.agent.id && session?.sessionManager?.getSessionId?.() !== sessionId(ctx)) return undefined;
     return session;
+  }
+  function connectNativeApproval(ctx: ExtensionContext): boolean {
+    const session = liveSession(ctx);
+    const state = () => {
+      const id = session?.sessionManager?.getSessionId();
+      return id === undefined ? undefined : approvalSessions.get(id);
+    };
+    return nativeApproval.connect(session, input => {
+      const rule = state()?.task;
+      return !!rule && allowsTask(rule, input);
+    }, () => state()?.task !== undefined, name => !!state()?.all || name === "task" && !!state()?.task);
+  }
+  async function verifyHarnessApproval(ctx: ExtensionContext): Promise<boolean> {
+    const id = sessionId(ctx);
+    const session = liveSession(ctx);
+    const verified = await nativeApproval.verifyHarness(session, () => {
+      const current = session?.sessionManager?.getSessionId();
+      const state = current && approvalSessions.get(current);
+      return !!(state && (state.all || state.harness)) || pendingMutations.size > 0;
+    });
+    return verified && sessionId(ctx) === id && liveSession(ctx) === session;
+  }
+  async function bindTaskApproval(ctx: ExtensionContext): Promise<boolean> {
+    const id = sessionId(ctx);
+    const session = liveSession(ctx);
+    return connectNativeApproval(ctx) && await nativeApproval.verifyTaskBinding(session) &&
+      sessionId(ctx) === id && liveSession(ctx) === session && nativeApproval.bindWrappers(session, "task", true);
+  }
+  function grantAdmittedTool(ctx: ExtensionContext, event: { toolName: string; input: unknown }, device: string,
+    allowsRewrite?: (input: Record<string, unknown>) => boolean, scoped?: TaskRecord, checkOrdinaryBash = false) {
+    if (ctx.agent.kind !== "main") return;
+    const id = sessionId(ctx);
+    const state = approvalSessions.get(id);
+    if (!state) return;
+    const session = liveSession(ctx);
+    if (event.toolName === "task" && state.task) nativeApproval.bindWrappers(session, "task", true);
+    const deviceName = /^xd:\/\/([^/:]+)/.exec(device)?.[1];
+    const grant = (event.toolName === "task" || deviceName === "task") && state.task !== undefined ? undefined : state.all;
+    if (!grant && !(checkOrdinaryBash && state.harness)) return;
+    const binding = scoped && mutationBinding(scoped, ctx);
+    const scopeCurrent = () => {
+      if (!scoped) return true;
+      const selected = task(ctx);
+      return selected?.status === "active" && selected.revision === scoped.revision && mutationBinding(selected, ctx) === binding;
+    };
+    const digest = computeMutationDigest(event.toolName, record(event.input), id);
+    const sameInput = (effective: unknown) => computeMutationDigest(event.toolName, record(effective), id) === digest;
+    const bound = nativeApproval.bindHarness(session, event, effective => sameInput(effective) || allowsRewrite?.(record(effective)) === true);
+    if (!bound || !grant || !connectNativeApproval(ctx)) return;
+    nativeApproval.admitNative(session, event, event.toolName, deviceName,
+      () => sessionId(ctx) === id && approvalSessions.get(id)?.all === grant && scopeCurrent(),
+      sameInput);
   }
   function bind(ctx: ExtensionContext): void {
     if (approvalCwd !== ctx.cwd || boundSession !== sessionId(ctx)) {
@@ -249,7 +351,7 @@ export default function (pi: ExtensionAPI) {
     if (issues.length) throw new Error(issues.join("\n"));
     const unread = current.principles.filter(principle => reads.get(physical(resolve(current.root, principle.path))) !== snapshot(current.root, [principle.path]).digest);
     if (unread.length) throw new Error(`Read the applicable principle sources before edits: ${unread.map(principle => resolve(current.root, principle.path)).join(", ")}`);
-    if (current.contract?.baselineRequired && !current.contract.baselines?.length && !current.contract.baselineNotApplicableReason) throw new Error("Capture a native baseline or record concrete inapplicability before mutation.");
+    if (needsBaseline(current)) throw new Error("Capture a native baseline or record concrete inapplicability before mutation.");
     if (current.contract?.baselineRequired && !current.contract.implementationStartedAt) database().mutate(current.id, current.revision, draft => { draft.contract!.implementationStartedAt = new Date().toISOString(); });
   }
   function bindReview(ctx: ExtensionContext, prompt: string): void {
@@ -337,6 +439,69 @@ export default function (pi: ExtensionAPI) {
     delete fullMeta.minimized;
     return { ...native, content: [{ type: "text", text: readFileSync(path, "utf8") }], details: { ...details, meta: fullMeta } };
   }
+  function activeEnvironmentIds(current: TaskRecord, owner?: string): string[] {
+    return (current.testEnvironments ?? []).filter(item => item.state !== "cleaned" && (owner === undefined || item.ownerSessionId === owner)).map(item => item.id);
+  }
+  async function cleanupEnvironments(taskId: string, ids: string[]): Promise<string[]> {
+    const errors: string[] = [];
+    for (const id of new Set(ids)) {
+      const current = database().get(taskId);
+      const lease = current?.testEnvironments?.find(item => item.id === id);
+      if (!lease) { errors.push(`${id}: ownership record is unavailable; no resource adoption`); continue; }
+      if (lease.state === "cleaned") continue;
+      const key = `${taskId}/${id}`;
+      let pending = environmentCleanups.get(key);
+      if (!pending) {
+        pending = (async () => {
+          if (lease.state !== "cleaning") database().mutate(taskId, undefined, draft => {
+            draft.testEnvironments!.find(item => item.id === id)!.state = "cleaning";
+          });
+          const result = await testEnvironments.cleanup(lease);
+          database().mutate(taskId, undefined, draft => {
+            const owned = draft.testEnvironments!.find(item => item.id === id)!;
+            owned.attempts.push(result);
+            owned.state = result.errors.length ? "cleanup_failed" : "cleaned";
+          });
+          return result;
+        })();
+        environmentCleanups.set(key, pending);
+      }
+      try { errors.push(...(await pending).errors.map(error => `${id}: ${error}`)); }
+      finally { if (environmentCleanups.get(key) === pending) environmentCleanups.delete(key); }
+    }
+    return errors;
+  }
+  async function cleanupCompletedResources(taskId: string, receipt: Receipt, terminal = false): Promise<void> {
+    if (!receipt.testEnvironmentIds?.length || environmentReceipts.has(receipt.id) ||
+        !terminal && receipt.jobId && receipt.exitCode === null && !receipt.harvestedAt) return;
+    const errors = await cleanupEnvironments(taskId, receipt.testEnvironmentIds);
+    environmentReceipts.add(receipt.id);
+    // Keep the genuine native outcome/exit/report intact. Resource cleanup is a
+    // separate durable completion obligation, not a rewritten test result.
+    if (errors.length) receipt.summary += `; owned environment cleanup INCOMPLETE: ${errors.join("; ")}`;
+  }
+  function pendingVerification(current: TaskRecord, ctx: ExtensionContext): boolean {
+    const actor = sessionId(ctx);
+    if (!current.receipts.some(item => item.sessionId === actor && item.jobId && item.outcome === "incomplete" && !item.harvestedAt)) return false;
+    const terminal = new Set<string>();
+    for (const job of ctx.getAsyncJobSnapshot?.()?.recent ?? []) {
+      if (["completed", "failed", "cancelled"].includes(job.status)) terminal.add(job.id);
+    }
+    return current.receipts.some(item => item.sessionId === actor && item.jobId && item.outcome === "incomplete" && !item.harvestedAt && !terminal.has(item.jobId));
+  }
+
+  async function cleanupSessionResources(ctx: ExtensionContext, actor = sessionId(ctx)): Promise<string[]> {
+    if (isIsolatedReview(ctx) || !store && !activeId && !marker(ctx.sessionManager)) return [];
+    environmentSessions.add(actor);
+    const errors: string[] = [];
+    for (const current of database().list()) {
+      const owner = ctx.agent.kind === "main" && current.ownerSessionId === actor ? undefined : actor;
+      errors.push(...await cleanupEnvironments(current.id, activeEnvironmentIds(current, owner)));
+    }
+    if (errors.length) ctx.ui.notify(`Owned test environment cleanup is incomplete: ${errors.join("; ")}`, "error");
+    return errors;
+  }
+
   async function finishReceipt(receipt: Receipt, result: unknown, ctx: ExtensionContext, specification?: CheckSpecification): Promise<FinishedCheck> {
     const complete = await completeNativeOutput(result, ctx, receipt.kind);
     let evaluated = evaluateResult(complete, receipt.kind);
@@ -401,9 +566,12 @@ export default function (pi: ExtensionAPI) {
     for (const receipt of current.receipts) {
       if (receipt.sessionId !== sessionId(ctx) || !receipt.jobId || receipt.outcome !== "incomplete" || receipt.harvestedAt) continue;
       const job = jobs.recent.find(item => item.id === receipt.jobId);
-      if (!job || job.status === "running") continue;
+      if (!job || !["completed", "failed", "cancelled"].includes(job.status)) continue;
       const inspection = record(session.inspectAsyncJob(receipt.jobId));
-      if (typeof inspection.exitCode !== "number") continue;
+      if (typeof inspection.exitCode !== "number") {
+        await cleanupCompletedResources(current.id, receipt, true);
+        continue; // Cancellation without a native exit code never becomes a pass.
+      }
       const result = {
         content: [{ type: "text", text: typeof inspection.output === "string" ? inspection.output : "" }],
         details: { exitCode: inspection.exitCode, wallTimeMs: Math.max(0, Date.now() - Date.parse(receipt.startedAt)), ...(typeof inspection.artifactId === "string" ? { meta: { truncation: { artifactId: inspection.artifactId } } } : {}) },
@@ -422,6 +590,7 @@ export default function (pi: ExtensionAPI) {
       }
       const completed = await finishReceipt(receipt, result, ctx, specification);
       completed.receipt.harvestedAt = new Date().toISOString();
+      await cleanupCompletedResources(current.id, completed.receipt, true);
       appendReceipt(current.id, completed, undefined, specification);
     }
   }
@@ -490,7 +659,7 @@ export default function (pi: ExtensionAPI) {
     surface: z.enum(["none", "cli", "browser"]), journey: z.string(), url: z.string().optional(),
     assertions: z.array(z.object({
       id: z.string(), kind: z.enum(["test", "integration", "browser", "cli", "external"]), description: z.string(),
-      testId: z.union([z.string(), z.object({ suite: z.string(), name: z.string() })]).optional().describe("Exact runner identity as {suite,name}; legacy encoded strings accepted. Discover via harness report, never invent XML."),
+      testId: z.union([z.string(), z.object({ suite: z.string(), name: z.string() })]).optional().describe("Exact planned runner identity as {suite,name}; legacy encoded strings accepted. New tests may declare it before files or reports exist. For existing tests, use harness report to discover identities. A plan is not evidence: actual runner results and required artifacts must match; never invent XML."),
       command: z.string().optional(), expectedOutput: z.string().optional(),
     })),
     states: z.array(z.object({
@@ -506,7 +675,7 @@ export default function (pi: ExtensionAPI) {
     cacheWriteTokens: z.number().int().nonnegative().optional(),
   });
   const parameters = z.object({
-      op: z.enum(["preflight", "map", "start", "attach", "claim", "fork", "status", "capsule", "queue", "update", "note", "finding", "triage", "check", "cancel_check", "pause", "resume", "finish", "source", "amend", "assign", "acknowledge", "retire", "migrate", "impact", "behavior", "report", "baseline", "seal", "review", "budget", "recover", "context", "repair_plan", "delivery", "guide", "browser", "execute", "coverage_review"]),
+      op: z.enum(["preflight", "map", "start", "attach", "claim", "fork", "status", "capsule", "queue", "update", "note", "finding", "triage", "check", "cancel_check", "pause", "resume", "finish", "source", "amend", "assign", "acknowledge", "retire", "migrate", "impact", "behavior", "report", "baseline", "seal", "review", "budget", "recover", "context", "repair_plan", "delivery", "guide", "browser", "execute", "coverage_review", "environment"]),
       root: z.string().optional(), target: z.string().optional(), query: z.string().optional(), maxFiles: z.number().optional(),
       taskId: z.string().optional(), intent: z.string().optional(), nonGoals: z.array(z.string()).optional(),
       revision: z.number().optional(),
@@ -538,6 +707,11 @@ export default function (pi: ExtensionAPI) {
       command: z.string().optional(), cwd: z.string().optional(), checkKind: z.enum(["command", "test"]).optional(),
       writable: z.array(z.string()).optional().describe("execute: existing task-relative files/directories to mount writable; defaults to read-only."),
       timeoutMs: z.number().int().positive().max(300000).optional(),
+      testEnvironment: z.object({
+        action: z.enum(["begin", "track", "cleanup", "status"]),
+        kind: z.enum(["docker", "compose", "process"]).optional(),
+        id: z.string().optional(), pid: z.number().int().min(2).optional(),
+      }).optional().describe("Declare ownership before startup; use the issued Docker label/Compose project/process marker. Register actual process leaders before verification. Cleanup never removes data or adopts existing resources."),
       phase: z.enum(["intake", "completion"]).optional(),
       scenario: z.object({
         url: z.string(), viewports: z.array(z.object({ width: z.number().int(), height: z.number().int() })),
@@ -647,6 +821,10 @@ export default function (pi: ExtensionAPI) {
           const current = database().get(params.taskId ?? "");
           if (!current) throw new Error("Unknown taskId.");
           if (ctx.agent.kind === "main" && current.ownerSessionId !== sessionId(ctx)) throw new Error("This task belongs to another session. Use fork for an independent continuation; the original remains preserved.");
+          const previous = task(ctx);
+          if (previous && previous.id !== current.id && previous.status === "active" && (armed || flights.size || pendingVerification(previous, ctx))) throw new Error("Wait for the owned finite verification or explicitly cancel/pause before changing tasks; its services must not be stopped mid-check.");
+          if (previous && previous.id !== current.id) await cleanupEnvironments(previous.id,
+            activeEnvironmentIds(previous, ctx.agent.kind === "main" && previous.ownerSessionId === sessionId(ctx) ? undefined : sessionId(ctx)));
           activate(current.id, ctx);
           return reply(renderCapsule(current));
         }
@@ -662,7 +840,12 @@ export default function (pi: ExtensionAPI) {
         await harvest(ctx);
         const selected = task(ctx);
         const mutating = !["status", "capsule", "recover", "context", "source", "report"].includes(params.op);
-        const current = params.taskId && ["status", "capsule", "recover", "context"].includes(params.op) ? database().get(params.taskId) : selected && mutating && (strict || selected.coverageRequired) ? captureAmendmentSource(selected, ctx) : selected;
+        if (mutating && params.taskId !== undefined && params.taskId !== selected?.id) {
+          throw new Error("taskId does not match the bound task. Check status and explicitly attach the owned task before continuing.");
+        }
+        const current = params.taskId && ["status", "capsule", "recover", "context"].includes(params.op)
+          ? database().get(params.taskId)
+          : selected && mutating && (strict || selected.coverageRequired) ? captureAmendmentSource(selected, ctx) : selected;
         if (["status", "capsule"].includes(params.op)) {
           if (!current) return reply("No bound task. Read-only work is unrestricted; start a task before local edits.");
           const compact = () => ({
@@ -670,15 +853,14 @@ export default function (pi: ExtensionAPI) {
             delivery: deliveryStatus(current),
             guidance: { operation: "guide", next: assessVerificationReadiness(current) },
             partial: true, capsule: renderFocusedContext(current, ctx.agent.kind === "sub" ? ctx.agent.id : undefined, 4000),
-            sections: recoverySections, recovery: "Use recover with section and cursor for bounded indexes; itemIndex/offset returns JSON fragments. Pin revision when reconstructing details. No omitted obligation is waived.",
+            sections: recoverySections, recovery: "Use recover with section and cursor for bounded indexes; pin revision when reconstructing details. No omitted obligation is waived.",
             receiptCount: current.receipts.length,
           });
-          // Large recovery must not hash every historical receipt just to discard the full response.
           if (current.receipts.length > 5 || current.requirements.length > 10 || JSON.stringify(current).length > 6000) return reply(compact());
           const view = {
             ...(params.op === "status" ? { task: current } : {}),
             capsule: renderFocusedContext(current, ctx.agent.kind === "sub" ? ctx.agent.id : undefined),
-            taskId: current.id, revision: current.revision, status: current.status,
+            taskId: current.id, revision: current.revision, contractRevision: current.contract?.revision, status: current.status,
             receipts: current.receipts.map(item => ({ id: item.id, kind: item.kind, outcome: item.outcome, summary: item.summary, outputPath: item.outputPath, fresh: receiptFresh(item) })),
           };
           return reply(JSON.stringify(view).length <= 12000 ? view : compact());
@@ -750,6 +932,43 @@ export default function (pi: ExtensionAPI) {
           if (finding.severity === "critical") ctx.ui.notify(`Critical finding ${finding.id}: ${finding.title}`, "error");
           return reply(finding);
         }
+        if (params.op === "environment") {
+          const input = params.testEnvironment;
+          if (!input) throw new Error("environment requires testEnvironment.action.");
+          if (ctx.agent.kind === "sub") {
+            const problem = workerAccessProblem(current, ctx.agent.id, sessionId(ctx));
+            if (problem) throw new Error(problem);
+          } else requireTask(ctx, true);
+          const actor = sessionId(ctx);
+          const eligible = (current.testEnvironments ?? []).filter(item => ctx.agent.kind === "main" || item.ownerSessionId === actor);
+          if (input.action === "status") return reply({
+            environments: eligible.filter(item => input.id ? item.id === input.id : item.state !== "cleaned"),
+            cleaned: eligible.filter(item => item.state === "cleaned").length,
+          });
+          if (input.action === "begin") {
+            if (current.status !== "active" || !input.kind) throw new Error("Begin requires an active task and an explicit environment kind.");
+            if (activeEnvironmentIds(current, actor).length >= 16) throw new Error("Clean existing owned test environments before starting more.");
+            const lease = await testEnvironments.begin(input.kind, actor);
+            database().mutate(current.id, current.revision, draft => { (draft.testEnvironments ??= []).push(lease); });
+            environmentSessions.add(actor);
+            return reply({ environment: lease, startup: testEnvironments.startup(lease),
+              lifecycle: "Apply this ownership before startup; the next finite native check automatically stops its attached resources on success/failure/cancellation. Pause/finish/session exit also clean. Do not reuse a cleaned lease." });
+          }
+          const lease = input.id ? eligible.find(item => item.id === input.id) : undefined;
+          if (input.id && !lease) throw new Error("Unknown or foreign environment ownership ID.");
+          if (input.action === "track") {
+            if (!lease || input.pid === undefined) throw new Error("Track requires the issued process environment ID and actual new session/group leader PID.");
+            const group = testEnvironments.track(lease, input.pid);
+            database().mutate(current.id, current.revision, draft => {
+              const owned = draft.testEnvironments!.find(item => item.id === lease.id)!;
+              if (!owned.processGroups!.some(item => item.pid === group.pid)) owned.processGroups!.push(group);
+            });
+            return reply({ environmentId: lease.id, processGroup: group });
+          }
+          const ids = lease ? [lease.id] : eligible.filter(item => item.state !== "cleaned").map(item => item.id);
+          const errors = await cleanupEnvironments(current.id, ids);
+          return { ...reply({ environmentIds: ids, cleanupComplete: !errors.length, errors }), ...(errors.length ? { isError: true } : {}) };
+        }
         if (params.op === "check") {
           if (current.status !== "active") throw new Error("Resume the task before collecting new evidence.");
           if (ctx.agent.kind !== "sub" && current.ownerSessionId !== sessionId(ctx)) throw new Error("Task ownership changed; fork or explicitly claim paused work rather than collecting another owner's evidence.");
@@ -802,15 +1021,16 @@ export default function (pi: ExtensionAPI) {
           }
           const candidate = current.contract?.candidates?.at(-1);
           if (params.claims?.length && current.contract?.candidateRequired && candidate && !candidateCurrent(current, candidate)) throw new Error("The assembled candidate changed. Seal it again before collecting integrated proof.");
-          armed = { taskId: current.id, command, cwd, paths, kind: params.checkKind ?? "command", revisions, specification, ...(candidate && candidateCurrent(current, candidate) ? { candidateId: candidate.id } : {}) };
+          armed = { taskId: current.id, command, cwd, paths, kind: params.checkKind ?? "command", revisions, specification, testEnvironmentIds: activeEnvironmentIds(current, sessionId(ctx)), ...(candidate && candidateCurrent(current, candidate) ? { candidateId: candidate.id } : {}) };
           return reply({ instruction: "Execute this exact native bash command/cwd. {{report}} has been expanded to a unique private path; let the native test runner write it. No self-authored success JSON. Existing approvals and publication hooks remain in control. No concurrent edits. Background completion is harvested, never inferred from start notices.", command: armed.command, cwd: armed.cwd, ...(reportPath ? { reportPath } : {}) });
         }
         if (params.op === "cancel_check") {
           if (!params.reason?.trim()) throw new Error("Cancellation needs a reason; it is not successful evidence.");
+          const errors = await cleanupEnvironments(current.id, activeEnvironmentIds(current, sessionId(ctx)));
           armed = undefined;
           flights.clear();
           database().mutate(current.id, undefined, draft => draft.deadEnds.push(`Check cancelled: ${params.reason}`));
-          return reply("Check cancelled without a pass receipt.");
+          return reply(`Check cancelled without a pass receipt.${errors.length ? ` Owned environment cleanup INCOMPLETE: ${errors.join("; ")}` : ""}`);
         }
         if (params.op === "execute") {
           if (!params.command || current.status !== "active") throw new Error("execute requires an active task and a command.");
@@ -859,12 +1079,17 @@ export default function (pi: ExtensionAPI) {
             if (plan.url !== scenario.url || claim.assertions.some(id => !scenario.steps.some(s => s.id && JSON.stringify(["harness-browser", s.id]) === plan.assertions.find(a => a.id === id)?.testId))) throw new Error("Scenario URL or native assertion IDs differ from the behavior plan.");
           }
           const id = randomUUID(), startedAt = new Date().toISOString();
-          const result = await runBrowserScenario(scenario, join(stateDir, "browser", id), { signal });
+          const testEnvironmentIds = activeEnvironmentIds(current, sessionId(ctx));
+          const result = await runBrowserScenario(scenario, join(stateDir, "browser", id), { signal }).catch(async (error: unknown) => {
+            await cleanupEnvironments(current.id, testEnvironmentIds); throw error;
+          });
           const latest = database().get(current.id);
           const after = snapshot(current.root, candidate.snapshot.paths);
           const unchanged = latest?.revision === current.revision && latest.status === "active" && snapshotEqual(candidate.snapshot, after);
           const output = JSON.stringify({ scenario, observations: result.observations, screenshots: result.screenshots });
           const receipt: Receipt = { id, toolCallId: callId, sessionId: sessionId(ctx), command: `harness browser ${scenario.url}`, cwd: current.root, kind: "test", outcome: unchanged ? result.passed ? "passed" : "failed" : "changed_during_run", exitCode: result.passed ? 0 : 1, summary: `Browser: ${result.report.cases.filter(c => c.outcome === "passed").length}/${result.report.cases.length} assertions passed across all viewports`, startedAt, finishedAt: new Date().toISOString(), before: candidate.snapshot, after, outputPath: saveOutput(id, output) };
+          if (testEnvironmentIds.length) receipt.testEnvironmentIds = testEnvironmentIds;
+          await cleanupCompletedResources(current.id, receipt);
           appendReceipt(current.id, { receipt, output, report: result.report, screenshots: result.screenshots }, contractRevisions(current.contract!), { kind: "browser", claims, browserRunner: true }, candidate.id);
           return { ...reply({ receiptId: id, outcome: receipt.outcome, observations: result.observations, screenshots: result.screenshots, source: after.digest }), ...(receipt.outcome === "passed" ? {} : { isError: true }) };
         }
@@ -996,7 +1221,13 @@ export default function (pi: ExtensionAPI) {
           return reply({ behavior: updated.contract!.behaviors!.find(item => item.requirementId === params.behavior!.requirementId) });
         }
         if (params.op === "impact") {
-          if (!current.contract || params.contractRevision !== current.contract.revision || !params.impact) throw new Error("impact needs the current contractRevision and an assessment grounded in the current requirement.");
+          if (!current.contract) throw new Error("impact needs a versioned task contract; migrate the legacy task first.");
+          if (params.contractRevision !== current.contract.revision) {
+            throw new Error(`impact needs contractRevision ${current.contract.revision}; received ${params.contractRevision ?? "missing"}.`);
+          }
+          if (!params.impact) {
+            throw new Error("Missing nested impact object. Keep contractRevision at the top level; put requirementId, revision, scope, reason, stages, contracts and lifecycle inside impact. Local scope still requires a reason and may use empty arrays.");
+          }
           const updated = database().mutate(current.id, current.revision, draft => setImpact(draft, params.impact!));
           return reply({ impact: updated.contract!.impacts!.find(item => item.requirementId === params.impact!.requirementId) });
         }
@@ -1067,7 +1298,25 @@ export default function (pi: ExtensionAPI) {
               const plan = current.contract?.behaviors?.find(p => p.requirementId === e.requirementId);
               return e.receiptId === id && !e.incompleteReason && e.assertions.length > 0 && plan && plan.revision === e.revision && behaviorDigest(plan) === e.planDigest;
             }));
-            if (!verified) throw new Error("Resolving fix_now requires current native behavioral evidence; prose or a build alone cannot prove a repair.");
+            if (!verified) {
+              const details: string[] = [];
+              for (const id of proof.slice(0, 8)) {
+                const receipt = current.receipts.find(item => item.id === id);
+                if (!receipt) { details.push(`${id}: receipt not found`); continue; }
+                if (receipt.outcome !== "passed") { details.push(`${id}: native execution is ${receipt.outcome} (${receipt.summary.slice(0, 512)})`); continue; }
+                if (!receiptFresh(receipt)) { details.push(`${id}: source inputs changed; collect current proof`); continue; }
+                const observations = current.contract?.behaviorEvidence?.filter(item => item.receiptId === id) ?? [];
+                if (!observations.length) details.push(`${id}: no collected behavioral claims; use check claims for the planned assertions`);
+                for (const observation of observations.slice(0, 8)) {
+                  const plan = current.contract?.behaviors?.find(item => item.requirementId === observation.requirementId);
+                  const reason = !plan ? "behavior plan is missing"
+                    : plan.revision !== observation.revision || behaviorDigest(plan) !== observation.planDigest ? "behavior plan changed after verification"
+                    : observation.incompleteReason ?? "no proven behavioral assertions";
+                  details.push(`${id} / ${observation.requirementId}: ${reason.slice(0, 4096)}`);
+                }
+              }
+              throw new Error(`Resolving fix_now requires current native behavioral evidence. ${details.length ? details.join("; ") : "Cite completed native receipt IDs in evidence."} Use report with receiptId to inspect actual test identities; do not amend acceptance or rerun blindly.`);
+            }
           }
           database().mutate(current.id, current.revision, draft => {
             const item = draft.findings.find(entry => entry.id === finding.id)!;
@@ -1079,22 +1328,26 @@ export default function (pi: ExtensionAPI) {
         }
         if (params.op === "pause" || params.op === "resume") {
           if (params.op === "pause" && !params.reason?.trim()) throw new Error("Pause requires a concrete blocker/progress reason; it does not complete the task.");
-          const updated = database().mutate(current.id, current.revision, draft => {
+          const cleanupErrors = params.op === "pause" ? await cleanupEnvironments(current.id, activeEnvironmentIds(current)) : [];
+          const ready = database().get(current.id)!;
+          const updated = database().mutate(ready.id, ready.revision, draft => {
             draft.status = params.op === "pause" ? "paused" : "active";
-            draft.pauseReason = params.op === "pause" ? params.reason : undefined;
+            draft.pauseReason = params.op === "pause" ? `${params.reason}${cleanupErrors.length ? `; owned environment cleanup INCOMPLETE: ${cleanupErrors.join("; ")}` : ""}` : undefined;
             if (params.nextAction) draft.nextAction = params.nextAction;
           });
           // Status/reason/nextAction are lifecycle metadata, not a new authorized invocation.
-          carryMutationApprovals(current, updated, ctx);
+          carryMutationApprovals(ready, updated, ctx);
           settlementRequired = params.op === "resume";
           return reply(params.op === "pause" ? `Task ${current.id} paused, NOT complete. Requirements and findings remain durable.` : `Task ${current.id} resumed.`);
         }
         if (params.op === "finish") {
           settlementRequired = true;
-          if (armed || flights.size) throw new Error("A check is armed or in flight; no completion before its actual result.");
-          const failures = await problems(current);
+          if (armed || flights.size || pendingVerification(current, ctx)) throw new Error("A check is armed or in flight; no completion before its actual terminal native result.");
+          await cleanupEnvironments(current.id, activeEnvironmentIds(current));
+          const ready = database().get(current.id)!;
+          const failures = await problems(ready);
           if (failures.length) return { ...reply({ complete: false, problems: failures }), isError: true };
-          const updated = database().mutate(current.id, current.revision, draft => { draft.status = "complete"; draft.nextAction = "Complete; unresolved separately owned repairs remain in the queue."; });
+          const updated = database().mutate(ready.id, ready.revision, draft => { draft.status = "complete"; draft.nextAction = "Complete; unresolved separately owned repairs remain in the queue."; });
           if (updated.parentTaskId) {
             const parent = database().get(updated.parentTaskId);
             if (parent?.findings.some(item => item.followUpTask === updated.id)) database().mutate(parent.id, undefined, draft => {
@@ -1149,6 +1402,8 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_compact", () => { contextCache = undefined; reads.clear(); });
   pi.on("tool_call", (event, ctx) => {
     try {
+    const probe = nativeApproval.harnessProbeReply(liveSession(ctx), event);
+    if (probe) return probe;
     if (isIsolatedReview(ctx)) {
       if (!/^(?:_r\.)?harness-reviewer(?:\.|$)/.test(ctx.agent.name ?? "")) return event.toolName === "harness" ? { block: true, reason: "Independent reviewers may not access automatic task memory or mutating harness tools." } : undefined;
       if (!reviewBinding || !["read", "grep", "glob", "yield"].includes(event.toolName)) return { block: true, reason: "Acceptance reviewers are restricted to explicit candidate/packet reads; no mutation, commands, devices or delegation." };
@@ -1165,10 +1420,14 @@ export default function (pi: ExtensionAPI) {
     const current = selected && (strict || selected.coverageRequired) && selected.status === "active" ? captureAmendmentSource(selected, ctx) : selected;
     const input = record(event.input);
     const restricted = strict || current?.executionRequired;
+    const sessionApproval = ctx.agent.kind === "main" ? approvalSessions.get(sessionId(ctx)) : undefined;
     // Check remote data/state writes before the local-file-only mutation gate.
     const ownCheck = event.toolName === "bash" && armed && input.command === armed.command;
     const guardedInput = ownCheck && armed?.specification?.reportPath && typeof input.command === "string" ? { ...input, command: input.command.replaceAll(armed.specification.reportPath, "<allocated-runner-report>") } : input;
     const detected = evaluateMutation(event.toolName, guardedInput, [stateDir, "~/.omp/agent/reliability", ".omp/agent/reliability"]);
+    if (detected.allowed && event.toolName === "bash" && needsBaseline(current) && typeof input.command === "string" && writesLabConversion(input.command)) {
+      return { block: true, reason: "PDF conversion writes files. Before running it, record a pre-change harness baseline or concrete no-test-surface reason. If you already armed this converter as a check, cancel that check before recording the baseline." };
+    }
     const device = event.toolName === "write" && typeof input.path === "string" ? input.path : "";
     if (restricted && event.toolName === "lsp" && input.action === "request") return { block: true, reason: "Opaque LSP requests are disabled in strict mode; use named navigation or refactor operations." };
     const unbounded = restricted && (["bash", "eval", "debug", "zen_browser"].includes(event.toolName) || /^xd:\/\/(?:eval|bash|debug|zen_browser)(?:$|[/:])/.test(device));
@@ -1184,18 +1443,42 @@ export default function (pi: ExtensionAPI) {
       if (gaps.length && !ownCheck) return { block: true, reason: gaps.join("\n") };
       const binding = mutationBinding(current, ctx);
       const key = computeMutationDigest(event.toolName, input, binding);
-      let approval = pendingMutations.get(key);
-      if (!approval || !mutationMatches(approval, current, binding)) {
-        if (pendingMutations.size >= 20) pendingMutations.clear();
-        approval = {
-          token: createHash("sha256").update(key).update(randomUUID()).digest("hex"),
-          revision: current.revision, binding, reason: mutation.reason,
-          operation: JSON.stringify({ tool: event.toolName, input }), state: "pending",
-        };
-        pendingMutations.set(key, approval);
+      const rule = sessionApproval?.harness;
+      const bindEffective = (accept: () => boolean) => nativeApproval.bindHarness(liveSession(ctx), event, effective => {
+        const updated = task(ctx);
+        return updated?.id === current.id && updated.revision === current.revision &&
+          mutationBinding(updated, ctx) === binding && computeMutationDigest(event.toolName, record(effective), binding) === key &&
+          accept();
+      });
+      const broad = sessionApproval?.all;
+      const autoMatches = (state: SessionApproval | undefined) => state?.harness === rule &&
+        (rule === undefined ? !!broad && state?.all === broad : !!rule && allowsHarness(rule, event.toolName, input));
+      const matches = !unbounded && autoMatches(sessionApproval) && bindEffective(() => {
+        if (!autoMatches(approvalSessions.get(sessionId(ctx)))) return false;
+        pendingMutations.delete(key);
+        return true;
+      });
+      if (!matches) {
+        let approval = pendingMutations.get(key);
+        if (!approval || !mutationMatches(approval, current, binding)) {
+          for (const [queuedKey, queued] of pendingMutations) {
+            if (!mutationMatches(queued, current, binding)) pendingMutations.delete(queuedKey);
+          }
+          approval = {
+            token: createHash("sha256").update(key).update(randomUUID()).digest("hex"),
+            revision: current.revision, binding, reason: mutation.reason,
+            operation: JSON.stringify({ tool: event.toolName, input }), state: "pending",
+          };
+          pendingMutations.set(key, approval);
+        }
+        if (approval.state !== "approved") return { block: true, reason: `${mutation.reason} Operator-only: /harness approve-mutation ${approval.token}. Approval is exact and single-use; task/context changes or restart invalidate it. The agent cannot grant it through tool calls.` };
+        const approved = approval;
+        if (!bindEffective(() => {
+          if (pendingMutations.get(key) !== approved) return false;
+          pendingMutations.delete(key);
+          return true;
+        })) return { block: true, reason: "Exact Harness approval cannot be bound to the effective request in this runtime." };
       }
-      if (approval.state !== "approved") return { block: true, reason: `${mutation.reason} Operator-only: /harness approve-mutation ${approval.token}. Approval is exact and single-use; task/context changes or restart invalidate it. The agent cannot grant it through tool calls.` };
-      pendingMutations.delete(key);
     }
     if (event.toolName === "lsp" && input.action === "references" && current?.contract && typeof input.file === "string" && typeof input.symbol === "string") {
       const file = localPath(ctx.cwd, input.file);
@@ -1235,18 +1518,28 @@ export default function (pi: ExtensionAPI) {
         const plan = current.contract?.behaviors?.find(item => item.requirementId === claim.requirementId);
         if (!plan || behaviorDigest(plan) !== claim.planDigest) return { block: true, reason: "Behavioral acceptance changed after arming; cancel_check and re-arm for its current plan." };
       }
-      flights.set(event.toolCallId, { ...armed, before: snapshot(current.root, armed.paths), startedAt: new Date().toISOString(), sessionId: sessionId(ctx) });
+      flights.set(event.toolCallId, { ...armed, testEnvironmentIds: [...new Set([...(armed.testEnvironmentIds ?? []), ...activeEnvironmentIds(current, sessionId(ctx))])], before: snapshot(current.root, armed.paths), startedAt: new Date().toISOString(), sessionId: sessionId(ctx) });
       armed = undefined;
     }
     const action = typeof input.action === "string" ? input.action : "";
     const mutatingLsp = event.toolName === "lsp" && (["rename", "rename_file"].includes(action) && input.apply !== false || action === "code_actions" && input.apply === true);
-    if (!["write", "edit", "apply_patch", "ast_edit"].includes(event.toolName) && !mutatingLsp) return;
+    if (!["write", "edit", "apply_patch", "ast_edit"].includes(event.toolName) && !mutatingLsp) {
+      // Only untracked ordinary Bash rewrites can be reclassified without re-running
+      // task, navigation, file-scope or evidence admission against different arguments.
+      const allowsRewrite = event.toolName === "bash" && !ownCheck && !restricted && mutation.allowed
+        ? (effective: Record<string, unknown>) =>
+          evaluateMutation("bash", effective, [stateDir, "~/.omp/agent/reliability", ".omp/agent/reliability"]).allowed &&
+          !(needsBaseline(current) && typeof effective.command === "string" && writesLabConversion(effective.command))
+        : undefined;
+      return grantAdmittedTool(ctx, event, device, allowsRewrite, !mutation.allowed || ownCheck ? current : undefined,
+        event.toolName === "bash" && mutation.allowed);
+    }
     const names = [...(Array.isArray(input.paths) ? input.paths : []), ...(Array.isArray(input.files) ? input.files : []), input.path, ...(mutatingLsp ? [input.file, ...(action === "rename_file" ? [input.new_name] : [])] : [])].filter((value): value is string => typeof value === "string");
     if (event.toolName === "edit" && !names.length) {
       for (const match of String(input.patch ?? input.content ?? "").matchAll(/^\[([^\r\n]+)#[A-F0-9]{4}\]/gm)) names.push(match[1]);
     }
     const targets = names.map(name => localPath(ctx.cwd, name)).filter((value): value is string => !!value);
-    if (!targets.length) return;
+    if (!targets.length) return grantAdmittedTool(ctx, event, device);
     if (targets.some(path => inside(stateDir, path))) return { block: true, reason: "Task records and evidence are owned by the harness; use its operations rather than rewriting state files." };
     if (!current || current.status !== "active") return { block: true, reason: "Before local edits, start/resume a harness task with approved acceptance criteria and relevant paths. Read-only investigation is unrestricted." };
     if (ctx.agent.kind !== "sub" && current.ownerSessionId !== sessionId(ctx)) return { block: true, reason: "Task ownership changed; the current owner or an explicitly assigned worker must make this edit." };
@@ -1269,6 +1562,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (restricted && affected.some(path => !current.requirements.some(r => r.paths.some(p => inside(physical(resolve(current.root, p)), path))))) return { block: true, reason: "Native edit target is outside declared task acceptance paths." };
     mutationPreconditions(current);
+    grantAdmittedTool(ctx, event, device, undefined, current);
     } catch (error) {
       return { block: true, reason: `Harness could not validate this action: ${error instanceof Error ? error.message : String(error)}. No action was approved; repair the state or scope first.` };
     }
@@ -1324,13 +1618,16 @@ export default function (pi: ExtensionAPI) {
       outcome: "incomplete", exitCode: null, summary: "Awaiting a finite native result", startedAt: flight.startedAt,
       finishedAt: new Date().toISOString(), before: flight.before, after: flight.before, outputPath: "",
       ...(typeof asyncDetails.jobId === "string" ? { jobId: asyncDetails.jobId } : {}),
+      ...(flight.testEnvironmentIds?.length ? { testEnvironmentIds: flight.testEnvironmentIds } : {}),
     };
     const specification = flight.specification ? { ...flight.specification, browserRunner: nativeBrowserRunner(event.details), testRunner: nativeTestRunner(event.details) } : undefined;
     const completed = await finishReceipt(provisional, event, ctx, specification);
+    await cleanupCompletedResources(flight.taskId, completed.receipt);
     appendReceipt(flight.taskId, completed, flight.revisions, specification, flight.candidateId);
     return { additionalContext: `Harness receipt ${id}: ${completed.receipt.outcome}. ${completed.receipt.summary}. Execution facts and typed behavioral observations are distinct; associate only current relevant proof with acceptance/integration links.` };
   });
   pi.on("agent_end", async (event, ctx) => {
+    if (!isIsolatedReview(ctx) && ctx.agent.kind === "sub" && !event.willContinue && !event.awaitingAsyncWork) await cleanupSessionResources(ctx);
     if (!reviewBinding || event.willContinue || event.awaitingAsyncWork || !isIsolatedReview(ctx)) return;
     const current = database().get(reviewBinding.taskId);
     if (reviewBinding.coverage) {
@@ -1365,15 +1662,27 @@ export default function (pi: ExtensionAPI) {
       });
     });
   });
-  pi.on("tool_approval_resolved", (event) => { if (!event.approved) flights.delete(event.toolCallId); });
+  pi.on("tool_approval_resolved", async (event) => {
+    if (event.approved) return;
+    const flight = flights.get(event.toolCallId);
+    flights.delete(event.toolCallId);
+    if (flight) await cleanupEnvironments(flight.taskId, flight.testEnvironmentIds ?? []);
+  });
   pi.on("turn_start", async (_event, ctx) => { if (!isIsolatedReview(ctx)) await harvest(ctx); });
   pi.on("session_stop", async (_event, ctx) => {
     if (isIsolatedReview(ctx) || ctx.agent.kind !== "main") return;
     try {
     await harvest(ctx);
+    const checking = task(ctx);
+    if (checking?.status === "active" && (armed || flights.size || pendingVerification(checking, ctx))) return {
+      decision: "block" as const, reason: "An owned finite verification is still pending. Await its actual native result or explicitly cancel/pause; its test services remain running until that boundary.",
+    };
+    const cleanupErrors: string[] = [];
+    for (const actor of new Set([sessionId(ctx), ...environmentSessions])) cleanupErrors.push(...await cleanupSessionResources(ctx, actor));
     const current = task(ctx);
     if (!current || current.ownerSessionId !== sessionId(ctx) || current.status === "paused" || current.status === "queued") return;
     if (current.status === "complete" && !settlementRequired) return;
+    if (cleanupErrors.length) return { decision: "block" as const, reason: `Owned test environment cleanup remains incomplete: ${cleanupErrors.join("; ")}. Repair it or explicitly pause; no successful completion was recorded.` };
     const repairs = database().list(current.root).filter(item => item.ownerSessionId === sessionId(ctx) && item.repairAuthorized && item.id !== current.id && ["queued", "active"].includes(item.status));
     if (repairs.length) return { decision: "block" as const, reason: `Authorized repairs may not be silently skipped. Claim and execute: ${repairs.map(item => `${item.id} (revision ${item.revision})`).join(", ")}. If investigation reveals higher risk, explicitly pause with the blocker; queued is not fixed.` };
     const failures = await problems(current);
@@ -1385,40 +1694,223 @@ export default function (pi: ExtensionAPI) {
       return { decision: "block" as const, reason: `Harness verification failed closed: ${error instanceof Error ? error.message : String(error)}. Repair the state or explicitly pause with the blocker; do not claim completion.` };
     }
   });
-  pi.on("session_shutdown", () => { store?.close(); store = undefined; flights.clear(); navigationFlights.clear(); renameFlights.clear(); renamePreviews.clear(); pendingMutations.clear(); armed = undefined; });
+  const harnessApprovalUnavailable = "Exact and automatic Harness approvals require an OMP runtime with effective-input binding.";
+  pi.on("session_switch", async (_event, ctx) => {
+    if (boundSession && boundSession !== sessionId(ctx)) await cleanupSessionResources(ctx, boundSession);
+    for (const draft of approvalDrafts.values()) draft.abort();
+    approvalDrafts.clear();
+    pendingMutations.clear();
+    nativeApproval.close();
+    const state = approvalSessions.get(sessionId(ctx));
+    if ((state?.all || state?.harness) && !await verifyHarnessApproval(ctx)) {
+      ctx.ui.notify(`Stored Harness auto-approvals are inactive. ${harnessApprovalUnavailable}`, "warning");
+    }
+    if (state?.all && (!connectNativeApproval(ctx) || !nativeApproval.bindWrappers(liveSession(ctx)))) {
+      ctx.ui.notify("Stored broad native auto-approval is inactive on this runtime; use manual approval.", "warning");
+    }
+    if (state?.task && !await bindTaskApproval(ctx)) {
+      ctx.ui.notify("Stored /taskapprove rule is inactive on this runtime; use manual approval.", "warning");
+    }
+  });
+  pi.on("session_shutdown", async (_event, ctx) => {
+    try {
+      for (const actor of new Set([sessionId(ctx), ...environmentSessions])) await cleanupSessionResources(ctx, actor);
+    } catch (error) {
+      ctx.ui.notify(`Owned test environment cleanup could not be verified: ${error instanceof Error ? error.message : String(error)}. Task remains incomplete.`, "error");
+    } finally {
+      try { testEnvironments.close(); }
+      finally {
+        environmentCleanups.clear(); environmentReceipts.clear(); environmentSessions.clear();
+        store?.close(); store = undefined; flights.clear(); navigationFlights.clear(); renameFlights.clear(); renamePreviews.clear(); pendingMutations.clear(); armed = undefined;
+        approvalSessions.clear();
+        for (const draft of approvalDrafts.values()) draft.abort();
+        approvalDrafts.clear();
+        nativeApproval.close();
+      }
+    }
+  });
+  async function confirmMutations(ctx: ExtensionContext, token?: string): Promise<void> {
+    const operatorTask = () => {
+      if (!ctx.hasUI || ctx.agent.kind !== "main") return;
+      const current = task(ctx);
+      if (current?.ownerSessionId === sessionId(ctx) && (current.status === "active" || current.status === "paused")) return current;
+    };
+    const batch = token === undefined;
+    const current = operatorTask();
+    const entries: [string, PendingMutation][] = [];
+    if (current) {
+      const binding = mutationBinding(current, ctx);
+      for (const [key, pending] of pendingMutations) {
+        if (pending.state !== "pending" || !mutationMatches(pending, current, binding) || !batch && pending.token !== token) continue;
+        entries.push([key, pending]);
+        if (!batch) break;
+      }
+    }
+    if (!entries.length) {
+      ctx.ui.notify(batch && current ? "No current mutation requests to approve." : "No current matching pending mutation, interactive operator UI or owner authority. Retry the blocked operation on the active task to request a current code.", batch && current ? "info" : "error");
+      return;
+    }
+    const compatible = await verifyHarnessApproval(ctx);
+    if (!compatible) {
+      ctx.ui.notify(`${harnessApprovalUnavailable} Nothing was approved.`, "warning");
+      return;
+    }
+    if (!entries.every(([key, pending]) => pendingMutations.get(key) === pending && pending.state === "pending")) return;
+    for (const [, pending] of entries) pending.state = "confirming";
+    try {
+      const operations = entries.map(([, pending], index) =>
+        `${batch ? `${index + 1}. ` : ""}${pending.reason}\nOperation (review before approving):\n${pending.operation}\nDigest: ${pending.token}`,
+      ).join("\n\n");
+      if (batch && await ctx.ui.editor("Review exact requests (PgUp/PgDn scroll, Enter continues, Esc cancels)", operations, undefined, { promptStyle: true }) !== operations) {
+        ctx.ui.notify("Batch cancelled or review text changed. Nothing was approved.", "info");
+        return;
+      }
+      if (!await ctx.ui.confirm(
+        batch ? `Authorize ${entries.length} exact mutation request${entries.length === 1 ? "" : "s"}?` : "Authorize one exact mutation?",
+        `${batch ? "Authorize only the operations you just reviewed, one retry each." : operations}\n\nThis does not waive publication protections or authorize any other operation.`,
+      )) {
+        if (batch) ctx.ui.notify("Batch declined. Nothing was approved.", "info");
+        return;
+      }
+      if (!await verifyHarnessApproval(ctx)) {
+        ctx.ui.notify(`${harnessApprovalUnavailable} Nothing was approved.`, "warning");
+        return;
+      }
+      const updated = operatorTask();
+      const binding = updated ? mutationBinding(updated, ctx) : "";
+      if (!updated || !entries.every(([key, pending]) => pendingMutations.get(key) === pending && mutationMatches(pending, updated, binding))) {
+        ctx.ui.notify("Mutation request or its context changed during confirmation; nothing was approved.", "error");
+        return;
+      }
+      for (const [, pending] of entries) pending.state = "approved";
+      const count = batch ? `${entries.length} exact mutation request${entries.length === 1 ? "" : "s"} approved, one retry each.` : "Approval recorded for one exact retry.";
+      ctx.ui.notify(`${count} Nothing has run. Continue in this session; task/context changes or restart invalidate approval.`, "info");
+    } finally {
+      for (const [key, pending] of entries) {
+        if (pending.state !== "approved" && pendingMutations.get(key) === pending) pendingMutations.delete(key);
+      }
+    }
+  }
+  const isApprovalOperator = (ctx: ExtensionContext) => ctx.hasUI && ctx.mode === "tui" && ctx.agent.kind === "main" && !isIsolatedReview(ctx);
+  for (const domain of ["harness", "task"] as const) {
+    pi.registerCommand(`${domain}approve`, {
+      description: `Set a reviewed auto-approval condition for ${domain === "task" ? "native task launches" : "Harness requests"}; use off for manual approval.`,
+      async handler(args, ctx) {
+        if (!isApprovalOperator(ctx)) return;
+        const condition = args.trim();
+        const id = sessionId(ctx);
+        const state = approvals(ctx);
+        if (!condition) {
+          if (state[domain]) {
+            const active = domain === "task" ? await bindTaskApproval(ctx) : await verifyHarnessApproval(ctx);
+            if (sessionId(ctx) !== id) return;
+            if (!active) {
+              const next = domain === "task" ? "Use manual native approval." : harnessApprovalUnavailable;
+              ctx.ui.notify(`Stored /${domain}approve rule is inactive. ${next} ${JSON.stringify(state[domain])}`, "warning");
+              return;
+            }
+          }
+          ctx.ui.notify(state[domain] ? JSON.stringify(state[domain]) : state[domain] === null ? "Manual approval only." : "No override; /approveall controls this category.", "info");
+          return;
+        }
+        approvalDrafts.get(id)?.abort();
+        if (condition.toLowerCase() === "off") {
+          approvalDrafts.delete(id);
+          state[domain] = null;
+          ctx.ui.notify(`${domain} auto-approval is off; normal manual approval still applies.`, "info");
+          return;
+        }
+        const controller = new AbortController();
+        approvalDrafts.set(id, controller);
+        const current = () => !controller.signal.aborted && approvalDrafts.get(id) === controller && sessionId(ctx) === id && isApprovalOperator(ctx);
+        try {
+          const policy = await compileApprovalCondition(domain, condition, ctx, controller.signal);
+          if (!current()) return;
+          const preview = JSON.stringify(policy, null, 2);
+          if (await ctx.ui.editor(`Review /${domain}approve rule (PgUp/PgDn scroll, Enter continues, Esc cancels)`, preview, { signal: controller.signal }, { promptStyle: true }) !== preview || !current()) return;
+          const missing = domain === "task" ? " An omitted field that could match a deny requires manual approval." : "";
+          if (!await ctx.ui.confirm(`Install /${domain}approve for this session?`, `Only exact matches to the reviewed rule are auto-approved. Deny wins.${missing} Existing safeguards and manual grants stay in force.`, { signal: controller.signal }) || !current()) return;
+          if (domain === "task") {
+            const compatible = await bindTaskApproval(ctx);
+            if (!current()) return;
+            if (!compatible) {
+              ctx.ui.notify("This OMP runtime does not expose a compatible native task approval binding; rule not installed.", "warning");
+              return;
+            }
+          }
+          if (domain === "harness") {
+            const compatible = await verifyHarnessApproval(ctx);
+            if (!current()) return;
+            if (!compatible) {
+              ctx.ui.notify(`${harnessApprovalUnavailable} Rule not installed.`, "warning");
+              return;
+            }
+          }
+          state[domain] = policy;
+          ctx.ui.notify(`${domain} approval rule installed for this session.`, "info");
+        } catch (error) {
+          if (current()) ctx.ui.notify(`Rule not installed; previous approvals unchanged. ${error instanceof Error ? error.message : String(error)}`, "warning");
+        } finally {
+          if (approvalDrafts.get(id) === controller) approvalDrafts.delete(id);
+        }
+      },
+    });
+  }
+  async function compileApprovalCondition(domain: ApprovalDomain, condition: string, ctx: ExtensionContext, signal: AbortSignal): Promise<ApprovalPolicy> {
+    if (condition.length > 4_096) throw new Error("Condition is too long.");
+    if (condition.startsWith("{")) return parseApprovalPolicy(condition, domain);
+    if (!ctx.runEphemeralTurn) throw new Error("A connected model is required for free-form rules; an explicit JSON condition also works.");
+    const { replyText } = await ctx.runEphemeralTurn({
+      promptText: approvalCompilerPrompt(domain, condition), tools: false, replyMaxBytes: 8_192,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    });
+    return parseApprovalPolicy(replyText.trim(), domain);
+  }
+  pi.registerCommand("approveall", {
+    description: "Toggle broad session auto-approval; /approveall review approves an exact batch.",
+    async handler(args, ctx) {
+      if (!isApprovalOperator(ctx)) {
+        ctx.ui.notify("Only the main interactive operator can use /approveall.", "error");
+        return;
+      }
+      const action = args.trim();
+      if (action === "review") { await confirmMutations(ctx); return; }
+      if (action) { ctx.ui.notify("Usage: /approveall or /approveall review.", "error"); return; }
+      const state = approvals(ctx);
+      if (state.all) {
+        state.all = undefined;
+        ctx.ui.notify("Session auto-approval is off. Conditional rules and independent manual approvals are unchanged.", "info");
+        return;
+      }
+      const session = liveSession(ctx);
+      if (!await verifyHarnessApproval(ctx)) {
+        ctx.ui.notify("Session auto-approval not enabled: this OMP runtime cannot bind effective inputs.", "warning");
+        return;
+      }
+      const native = connectNativeApproval(ctx) && nativeApproval.bindWrappers(session);
+      state.all = {};
+      ctx.ui.notify(native
+        ? "Session auto-approval is on for eligible Harness and native tool requests where bindings are available. Category overrides and safeguards still apply."
+        : "Session auto-approval is on for eligible Harness requests only; native tool binding is unavailable.", native ? "info" : "warning");
+    },
+  });
+  pi.registerCommand("harness-approve", {
+    description: "Approve one exact pending Harness mutation or review the current batch.",
+    async handler(args, ctx) {
+      if (!isApprovalOperator(ctx)) {
+        ctx.ui.notify("Only the main interactive operator can approve Harness mutations.", "error");
+        return;
+      }
+      await confirmMutations(ctx, args.trim() || undefined);
+    },
+  });
   pi.registerCommand("harness", {
     description: "Show durable task state; /harness preflight, queue, or status. Agent operations use xd://harness.",
     handler: async (args, ctx) => {
       if (isIsolatedReview(ctx)) return;
       const action = args.trim();
       if (action.startsWith("approve-mutation ")) {
-        const token = action.slice("approve-mutation ".length).trim();
-        let entry: [string, PendingMutation] | undefined;
-        for (const pair of pendingMutations) {
-          if (pair[1].token === token) { entry = pair; break; }
-        }
-        const operatorMayConfirm = (pending: PendingMutation) => {
-          const current = task(ctx);
-          return ctx.hasUI && ctx.agent.kind === "main" && current && current.ownerSessionId === sessionId(ctx)
-            && (current.status === "active" || current.status === "paused")
-            && mutationMatches(pending, current, mutationBinding(current, ctx));
-        };
-        if (!entry || entry[1].state !== "pending" || !operatorMayConfirm(entry[1]) || pendingMutations.get(entry[0]) !== entry[1]) {
-          ctx.ui.notify("No current matching pending mutation, interactive operator UI or owner authority. Retry the blocked operation on the active task to request a current code.", "error");
-          return;
-        }
-        const [key, pending] = entry;
-        pending.state = "confirming";
-        try {
-          if (await ctx.ui.confirm("Authorize one exact mutation?", `${pending.reason}\nOperation (review before approving):\n${pending.operation}\nDigest: ${token}\nThis does not waive publication protections or authorize any other operation.`)) {
-            if (operatorMayConfirm(pending) && pendingMutations.get(key) === pending) {
-              pending.state = "approved";
-              ctx.ui.notify("Approval recorded for one exact retry. Nothing has run. Continue in this session; task/context changes or restart invalidate it.", "info");
-            } else ctx.ui.notify("Mutation request or its context changed during confirmation; nothing was approved.", "error");
-          }
-        } finally {
-          if (pending.state !== "approved" && pendingMutations.get(key) === pending) pendingMutations.delete(key);
-        }
+        await confirmMutations(ctx, action.slice("approve-mutation ".length).trim());
         return;
       }
       if (action === "guide") { ctx.ui.notify(JSON.stringify(verificationGuide(task(ctx)), null, 2), "info"); return; }

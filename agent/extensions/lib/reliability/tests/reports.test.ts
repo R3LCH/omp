@@ -23,6 +23,20 @@ describe("JUnit artifacts", () => {
     expect(report.cases.map(item => item.outcome)).toEqual(["passed", "failed", "error", "skipped"]);
     expect(report.cases[0]).toEqual({ id: JSON.stringify(["checkout & cart", "renders <total>"]), suite: "checkout & cart", name: "renders <total>", outcome: "passed", file: "ui/cart.spec.ts", properties: { browser: "chromium & webkit", viewport: "mobile & tablet" }, attachments: ["results/cart screenshot.png"] });
   });
+  test("empty Bun classnames retain file suites without aggregate runner labels", () => {
+    const report = parseJUnit(`<testsuites name="bun test" tests="4">
+      <testsuite name="tests/a.test.ts" tests="1"><testcase classname="" name="result"/></testsuite>
+      <testsuite name="tests/b.test.ts" tests="1"><testcase classname="  " name="result"/></testsuite>
+      <testsuite name="outer" tests="1"><testsuite name="inner" tests="1"><testcase name="result"/></testsuite></testsuite>
+      <testsuite name="file" tests="1"><testcase classname="explicit" name="result"/></testsuite>
+    </testsuites>`);
+    expect(report.cases.map(item => item.id)).toEqual([
+      '["tests/a.test.ts","result"]', '["tests/b.test.ts","result"]',
+      '["outer / inner","result"]', '["explicit","result"]',
+    ]);
+    expect(() => parseJUnit('<testsuite name="file"><testcase classname="" name="result"/><testcase name="result"/></testsuite>')).toThrow("Duplicate");
+    expect(parseJUnit('<testsuites name="runner"><testsuite><testcase classname="" name="result"/></testsuite></testsuites>').cases[0].suite).toBe("");
+  });
   test("disabled and not-run cases never become passing evidence", () => {
     const report = parseJUnit('<testsuite tests="3" skipped="3"><testcase classname="ui" name="disabled" disabled="true"/><testcase classname="ui" name="not run" status="notrun"/><testcase classname="ui" name="skipped" status="skipped"/></testsuite>');
     expect(report.cases.map(item => item.outcome)).toEqual(["skipped", "skipped", "skipped"]);

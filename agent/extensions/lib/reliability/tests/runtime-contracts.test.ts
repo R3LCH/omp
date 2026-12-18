@@ -1,13 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@oh-my-pi/pi-coding-agent";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as zod from "../../../../tooling/node_modules/@oh-my-pi/omptype/src/zod.ts";
 import setup from "../../../harness-reliability.ts";
 import { TaskStore } from "../store.ts";
 import type { TaskRecord } from "../types.ts";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { release } from "node:os";
+import { service, type FixtureService } from "./test-environment-fixtures";
 
 type Handler = (event: Record<string, unknown>, ctx: ExtensionContext) => Record<string, unknown> | void | Promise<Record<string, unknown> | void>;
 const disposers: Array<() => Promise<void>> = [];
@@ -29,7 +34,8 @@ function fixture() {
     const handlers = new Map<string, Handler[]>(), tools = new Map<string, ToolDefinition>();
     const manager = { getSessionId: () => options.id, getBranch: () => entries, getSessionFile: () => join(base, `${options.id}.jsonl`) };
     const context = { cwd: root, mode: "print", hasUI: false, agent: { id: options.agentId, name: options.agentId, kind: options.parentId ? "sub" : "main", depth: options.parentId ? 1 : 0, parentId: options.parentId }, sessionManager: manager, ui: { notify() {} } } as unknown as ExtensionContext;
-    sessions.set(options.agentId, { session: { sessionManager: { getSessionId: manager.getSessionId, getSessionFile: manager.getSessionFile } } });
+    const session = { sessionManager: { getSessionId: manager.getSessionId, getSessionFile: manager.getSessionFile } };
+    sessions.set(options.agentId, { session });
     let active = ["read", "write", "bash", "harness"];
     const api = {
       zod, pi: { AgentRegistry: { global: () => ({ get: (id: string) => sessions.get(id) }) } }, setLabel() {},
@@ -53,9 +59,18 @@ function fixture() {
       let value = JSON.parse("{}"); try { value = JSON.parse(text); } catch { value = text; }
       return { result, value };
     }
-    async function current(): Promise<TaskRecord> { return (await call({ op: "status" })).value.task; }
+    async function current(): Promise<TaskRecord> {
+      const { value } = await call({ op: "status" });
+      if (value.task) return value.task;
+      const db = new TaskStore(join(state, "tasks.sqlite"));
+      try {
+        const stored = db.get(value.taskId);
+        assert.ok(stored, "Compact status must refer to a real persisted task");
+        return stored;
+      } finally { db.close(); }
+    }
     disposers.push(async () => { await emit("session_shutdown"); sessions.delete(options.agentId); });
-    return { entries, emit, call, current };
+    return { entries, emit, call, current, context, session };
   }
   return { root, state, runtime };
 }
@@ -346,3 +361,254 @@ test("native planning eval precedes the causal repair gate without authorizing H
   expect(after.block).toBe(true);
   expect(after.reason).toContain("Operator-only: /harness approve-mutation");
 });
+
+test("new browser tests can be planned before creation without becoming evidence", async () => {
+  const f = fixture();
+  const r = f.runtime({ id: randomUUID(), agentId: "Main-test-first",
+    entries: [message("request", "Repair the native browser integration without changing existing pages")] });
+  const task = await start(r, f.root);
+  const path = join(f.root, "src/A/new-browser.test.ts");
+  expect(existsSync(path)).toBe(false);
+  const finding = await r.call({ op: "finding", title: "Native browser transport failed", kind: "reported",
+    severity: "normal", relation: "causal", evidence: ["Owner observed disconnected native browser"] });
+  expect(finding.result.isError).not.toBe(true);
+  const write = { toolName: "write", toolCallId: randomUUID(),
+    input: { path, content: 'import { test } from "bun:test";\ntest("native browser connects", async () => {});\n' } };
+  expect((await r.emit("tool_call", write))[0]?.block).toBe(true);
+  const revision = task.contract!.revision;
+  for (const id of ["A", "B"]) {
+    const planned = await r.call({ op: "behavior", contractRevision: revision, behavior: {
+      requirementId: id, revision, surface: "browser", url: "http://127.0.0.1:18080/",
+      journey: "Connect through the original native browser integration and observe its protected task page",
+      assertions: [{ id: "native-result", kind: "browser", description: "The native browser shows the task page",
+        testId: { suite: "native browser", name: `${id} connects and renders the task page` } }],
+      states: [{ state: "primary", assertionId: "native-result" }, { state: "success", assertionId: "native-result" }],
+    } });
+    expect(planned.result.isError).not.toBe(true);
+  }
+  const planned = await r.current();
+  expect(planned.receipts).toEqual([]);
+  expect(planned.contract!.testReports).toEqual({});
+  expect(planned.contract!.behaviorEvidence).toEqual([]);
+  const repair = await r.call({ op: "repair_plan", repairPlan: {
+    contractRevision: revision, findingIds: planned.findings.map(item => item.id),
+    symptom: "Native browser disconnected", cause: "Observed missing scoped transport",
+    evidence: ["Owner report and installed transport inspection"], change: "Restore the existing scoped native channel",
+    preserves: ["Existing pages, native authorization and delivery semantics"],
+    checks: ["A", "B"].map(requirementId => ({ requirementId, assertionIds: ["native-result"] })),
+  } });
+  expect(repair.result.isError).not.toBe(true);
+  const baseline = await r.call({ op: "baseline", contractRevision: revision,
+    reason: "New browser integration test has no pre-existing native test baseline; the owner report is the reproduction." });
+  expect(baseline.result.isError).not.toBe(true);
+  expect(await r.emit("tool_call", write)).toEqual([]);
+  expect(existsSync(path)).toBe(false);
+  const delivery = await r.call({ op: "delivery" });
+  expect(delivery.value.execution.currentPassedReceipts).toEqual([]);
+  expect(delivery.value.browser.recordedEvidence).toEqual([]);
+  expect(delivery.value.acceptance).toBe("incomplete");
+  const resolution = await r.call({ op: "triage", findingId: planned.findings[0].id,
+    owner: "Main-test-first", disposition: "fix_now", resolved: true, reason: "A plan alone is not a repair proof" });
+  expect(resolution.result.isError).toBe(true);
+  const finish = await r.call({ op: "finish" });
+  expect(finish.result.isError).toBe(true);
+  expect((await r.current()).status).toBe("active");
+});
+
+test("fix_now reports exact evidence failures without weakening resolution", async () => {
+  const f = fixture(), r = f.runtime({ id: randomUUID(), agentId: "Main-diagnostics", entries: [message("request", "Repair the observed consumer result")] });
+  const file = join(f.root, "src/A/proof.test.ts");
+  writeFileSync(file, 'import { describe, test, expect } from "bun:test"; import { value } from "./file"; describe("other", () => test("result", () => expect(value).toBe(1)));');
+  await start(r, f.root);
+  for (const id of ["A", "B"]) {
+    expect((await r.call({ op: "behavior", contractRevision: 1, behavior: {
+      requirementId: id, revision: 1, surface: "none", journey: "Consumer displays calculated result",
+      assertions: [{ id: "result", kind: "test", description: "Result equals four", testId: { suite: "consumer", name: "result" } }], states: [],
+    } })).result.isError).not.toBe(true);
+    await r.call({ op: "impact", contractRevision: 1, impact: { requirementId: id, revision: 1, scope: "local", reason: "Local consumer", stages: [], contracts: [], lifecycle: [] } });
+  }
+  const finding = await r.call({ op: "finding", title: "Consumer result was wrong", kind: "reported", severity: "normal", evidence: ["Operator observed incorrect result"] });
+  const resolveFinding = (evidence: string[]) => r.call({ op: "triage", findingId: finding.value.id, owner: "Main-diagnostics",
+    disposition: "fix_now", reason: "Verify observed consumer outcome", resolved: true, evidence });
+  expect((await resolveFinding(["unknown"])).value).toContain("receipt not found");
+  expect((await r.call({ op: "guide" })).value.completion.some((item: { operation: string }) => item.operation === "check")).toBe(true);
+  for (const suite of ["other", "consumer"]) {
+    writeFileSync(file, `import { describe, test, expect } from "bun:test"; import { value } from "./file"; describe("${suite}", () => test("result", () => expect(value).toBe(1)));`);
+    await r.call({ op: "seal" });
+    const armed = await r.call({ op: "check", runner: { name: "bun", args: ["src/A/proof.test.ts"] }, cwd: f.root,
+      claims: [{ requirementId: "A", assertions: ["result"] }] });
+    expect(armed.result.isError).not.toBe(true);
+    const input = { command: armed.value.command, cwd: f.root }, toolCallId = randomUUID();
+    expect((await r.emit("tool_call", { toolName: "bash", toolCallId, input })).some(item => item.block)).toBe(false);
+    const argv = ["bun", "test", "--reporter=junit", "--reporter-outfile", armed.value.reportPath, "src/A/proof.test.ts"];
+    const child = Bun.spawn(argv, { cwd: f.root, stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect(exitCode).toBe(0);
+    await r.emit("tool_result", { toolName: "bash", toolCallId, input, content: [{ type: "text", text: stdout + stderr }],
+      details: { exitCode, trace: { history: [{ kind: "CmdExpanded", resolved: "external", argv }, { kind: "Spawn", argv }] } }, isError: false });
+    const current = await r.current(), receipt = current.receipts.at(-1)!;
+    const resolution = await resolveFinding([receipt.id]);
+    if (suite === "other") {
+      expect(resolution.result.isError).toBe(true);
+      expect(resolution.value).toContain('expected native test ["consumer","result"]');
+      expect(resolution.value).toContain("other");
+      expect((await r.current()).findings.find(item => item.id === finding.value.id)?.state).toBe("open");
+      writeFileSync(join(f.root, "src/A/file.ts"), "export const value = 99;");
+      expect((await resolveFinding([receipt.id])).value).toContain("source inputs changed");
+      writeFileSync(join(f.root, "src/A/file.ts"), "export const value = 1;\n");
+    } else {
+      expect(resolution.result.isError).not.toBe(true);
+      expect(resolution.value.state).toBe("resolved");
+    }
+  }
+});
+
+interface EnvironmentRuntime {
+  call(input: Record<string, unknown>): Promise<{ result: { isError?: boolean }; value: unknown }>;
+  current(): Promise<TaskRecord>;
+}
+interface RegisteredService extends FixtureService { environmentId: string }
+async function harnessService(r: EnvironmentRuntime, track = true): Promise<RegisteredService> {
+  const begun = await r.call({ op: "environment", testEnvironment: { action: "begin", kind: "process" } });
+  assert.notEqual(begun.result.isError, true);
+  const lease = (await r.current()).testEnvironments?.at(-1);
+  assert.ok(lease, "Ownership must be durable before starting the service");
+  assert.ok(begun.value !== null && typeof begun.value === "object" && "startup" in begun.value);
+  const running = await service(begun.value.startup);
+  disposers.push(async () => {
+    try { await r.call({ op: "environment", testEnvironment: { action: "cleanup", id: lease.id } }); }
+    finally { await running.stop(); }
+  });
+  if (track) {
+    const registered = await r.call({ op: "environment", testEnvironment: { action: "track", id: lease.id, pid: running.child.pid } });
+    assert.notEqual(registered.result.isError, true);
+  }
+  return { ...running, environmentId: lease.id };
+}
+async function finiteCommand(r: { call(input: Record<string, unknown>): Promise<{ result: { isError?: boolean }; value: unknown }>; emit(name: string, event?: Record<string, unknown>): Promise<Record<string, unknown>[]> }, root: string, command: string) {
+  const armed = await r.call({ op: "check", command, cwd: root, paths: ["src/A"], checkKind: "command" });
+  assert.notEqual(armed.result.isError, true);
+  const toolCallId = randomUUID(), input = { command, cwd: root };
+  assert.deepEqual(await r.emit("tool_call", { toolName: "bash", toolCallId, input }), []);
+  const began = Date.now();
+  const native = spawnSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8", timeout: 5000 });
+  assert.equal(native.error, undefined);
+  await r.emit("tool_result", { toolName: "bash", toolCallId, input, isError: native.status !== 0,
+    content: [{ type: "text", text: native.stdout + native.stderr }], details: { exitCode: native.status, wallTimeMs: Date.now() - began } });
+}
+const [processMajor, processMinor] = release().split(".").map(Number);
+const ownedGroupsSupported = process.platform === "linux" && (processMajor > 6 || processMajor === 6 && processMinor >= 9);
+
+test.skipIf(!ownedGroupsSupported)("Finite checks cancellation and session lifecycle clean owned test environments", async () => {
+  const f = fixture();
+  const r = f.runtime({ id: "owner-session", agentId: "Main", entries: [message("u", "Exercise owned test environments")] });
+  const other = f.runtime({ id: "foreign-session", agentId: "Other", entries: [message("v", "Independent services")] });
+  await start(r, f.root); await start(other, f.root);
+  const foreign = await harnessService(other);
+  for (const boundary of ["success", "failure", "cancel", "denied", "pause", "finish", "stop", "shutdown"]) {
+    const owned = await harnessService(r);
+    assert.equal(await (await fetch(owned.url)).text(), "owned test service");
+    if (boundary === "success" || boundary === "failure") {
+      await finiteCommand(r, f.root, boundary === "success" ? "/usr/bin/true" : "/usr/bin/false");
+      assert.equal((await r.current()).receipts.at(-1)!.outcome, boundary === "success" ? "passed" : "failed");
+    } else if (boundary === "cancel") {
+      await r.call({ op: "check", command: "/usr/bin/true", cwd: f.root, paths: ["src/A"] });
+      await r.call({ op: "cancel_check", reason: "Actual verification cancelled" });
+    } else if (boundary === "denied") {
+      const input = { command: "/usr/bin/true", cwd: f.root }, toolCallId = randomUUID();
+      await r.call({ op: "check", ...input, paths: ["src/A"] });
+      await r.emit("tool_call", { toolName: "bash", toolCallId, input });
+      await r.emit("tool_approval_resolved", { toolCallId, approved: false });
+    } else if (boundary === "pause") {
+      assert.notEqual((await r.call({ op: "pause", reason: "Stop disposable services while paused" })).result.isError, true);
+      assert.equal((await r.current()).status, "paused");
+      await r.call({ op: "resume" });
+    } else if (boundary === "finish") {
+      assert.equal((await r.call({ op: "finish" })).result.isError, true, "Unproved fixture acceptance must still block finish");
+    } else await r.emit(boundary === "stop" ? "session_stop" : "session_shutdown");
+    await assert.rejects(fetch(owned.url));
+    assert.equal((await r.current()).testEnvironments!.find(item => item.id === owned.environmentId)!.state, "cleaned");
+    assert.equal(await (await fetch(foreign.url)).text(), "owned test service", `${boundary} stopped an independent owner's service`);
+  }
+}, 35_000);
+
+test.skipIf(!ownedGroupsSupported)("Cleanup failures remain durable and block completion without forging test results", async () => {
+  const f = fixture(), r = f.runtime({ id: "owner-session", agentId: "Main", entries: [message("u", "Retain cleanup failures")] });
+  const task = await start(r, f.root);
+  const owned = await harnessService(r, false);
+  const db = new TaskStore(join(f.state, "tasks.sqlite"));
+  try {
+    // A persisted stale identity must not authorize killing a current process.
+    db.mutate(task.id, undefined, draft => {
+      draft.testEnvironments!.find(item => item.id === owned.environmentId)!.processGroups!.push({ pid: owned.child.pid!, startTime: "0" });
+    });
+    await finiteCommand(r, f.root, "/usr/bin/true");
+    let current = await r.current();
+    assert.equal(current.receipts.at(-1)!.outcome, "passed");
+    assert.equal(current.receipts.at(-1)!.exitCode, 0);
+    assert.equal(current.testEnvironments!.at(-1)!.state, "cleanup_failed");
+    const originalFailure = current.testEnvironments!.at(-1)!.attempts[0];
+    assert.ok(originalFailure.errors.length);
+    assert.equal(await (await fetch(owned.url)).text(), "owned test service");
+    const finish = await r.call({ op: "finish" });
+    assert.equal(finish.result.isError, true);
+    assert.match(JSON.stringify(finish.value), /owned test environment.*cleanup_failed/);
+    await owned.stop(); // Independent fixture handle, not adoption of a stale PID.
+    assert.notEqual((await r.call({ op: "environment", testEnvironment: { action: "cleanup", id: owned.environmentId } })).result.isError, true);
+    current = await r.current();
+    assert.equal(current.testEnvironments!.at(-1)!.state, "cleaned");
+    assert.deepEqual(current.testEnvironments!.at(-1)!.attempts[0], originalFailure);
+    assert.equal(current.testEnvironments!.at(-1)!.attempts.at(-1)!.errors.length, 0);
+    const reopened = new TaskStore(join(f.state, "tasks.sqlite"));
+    try { assert.deepEqual(reopened.get(task.id)!.testEnvironments, current.testEnvironments); }
+    finally { reopened.close(); }
+  } finally { db.close(); }
+}, 15_000);
+
+test.skipIf(!ownedGroupsSupported)("Environment cleanup preserves native runner provenance and async completion boundaries", async () => {
+  const f = fixture(), r = f.runtime({ id: "owner-session", agentId: "Main", entries: [message("u", "Do not replace native runner evidence")] });
+  await start(r, f.root);
+  const owned = await harnessService(r);
+  writeFileSync(join(f.root, "actual.test.ts"), `import {test,expect} from "bun:test"; test("actual service availability",async()=>{expect(await(await fetch(${JSON.stringify(owned.url)})).text()).toBe("owned test service")});\n`);
+  const armed = await r.call({ op: "check", runner: { name: "bun", args: ["actual.test.ts"] }, cwd: f.root, paths: ["src/A"] });
+  const input = { command: armed.value.command, cwd: f.root }, toolCallId = randomUUID();
+  assert.deepEqual(await r.emit("tool_call", { toolName: "bash", toolCallId, input }), []);
+  const native = spawnSync("/bin/sh", ["-c", input.command], { cwd: f.root, encoding: "utf8", timeout: 5000 });
+  assert.equal(native.status, 0, native.stdout + native.stderr);
+  assert.ok(existsSync(armed.value.reportPath), "The actual Bun runner must generate its report");
+  // Deliberately omit the native shell trace: even a real report must not
+  // become accepted provenance by virtue of the cleanup wrapper.
+  await r.emit("tool_result", { toolName: "bash", toolCallId, input, isError: false, details: { exitCode: native.status, wallTimeMs: 1 },
+    content: [{ type: "text", text: native.stdout + native.stderr }] });
+  assert.equal((await r.current()).receipts.at(-1)!.outcome, "incomplete");
+  await assert.rejects(fetch(owned.url));
+
+  for (const cancel of [false, true]) {
+    const running = await harnessService(r);
+    const gate = join(f.root, `gate-${randomUUID()}`);
+    const code = `const fs=require("node:fs");const done=Promise.withResolvers();const watcher=fs.watch(${JSON.stringify(f.root)},()=>{if(fs.existsSync(${JSON.stringify(gate)})){watcher.close();done.resolve()}});if(fs.existsSync(${JSON.stringify(gate)})){watcher.close();done.resolve()}await done.promise;`;
+    const command = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(code)}`;
+    await r.call({ op: "check", command, cwd: f.root, paths: ["src/A"] });
+    const call = randomUUID(), args = { command, cwd: f.root }, jobId = `job-${randomUUID()}`;
+    assert.deepEqual(await r.emit("tool_call", { toolName: "bash", toolCallId: call, input: args }), []);
+    const child = spawn(process.execPath, ["-e", code], { cwd: f.root, stdio: "ignore" });
+    disposers.push(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
+    let terminal = false;
+    const exited = once(child, "exit").then(() => { terminal = true; });
+    Object.defineProperty(r.context, "getAsyncJobSnapshot", { configurable: true, value: () => ({ recent: [{ id: jobId, status: terminal ? cancel ? "cancelled" : "completed" : "running" }] }) });
+    Object.defineProperty(r.session, "inspectAsyncJob", { configurable: true, value: () => ({ ...(cancel ? {} : { exitCode: child.exitCode }), output: "" }) });
+    await r.emit("tool_result", { toolName: "bash", toolCallId: call, input: args, isError: false,
+      details: { async: { jobId } }, content: [{ type: "text", text: "Native job is still running" }] });
+    await r.emit("turn_start");
+    assert.equal(await (await fetch(running.url)).text(), "owned test service");
+    const stopped = await r.emit("session_stop");
+    assert.ok(stopped.some(item => item.decision === "block"));
+    assert.equal(await (await fetch(running.url)).text(), "owned test service", "Background start/stop admission must not tear down a running verification");
+    if (cancel) child.kill("SIGTERM");
+    else writeFileSync(gate, "finish");
+    await exited;
+    await r.emit("turn_start");
+    await assert.rejects(fetch(running.url));
+    assert.equal((await r.current()).receipts.at(-1)!.outcome, cancel ? "incomplete" : "passed");
+  }
+}, 25_000);

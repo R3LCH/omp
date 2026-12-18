@@ -52,3 +52,36 @@ test("guide distinguishes diagnostics, reports and incomplete delivery", () => {
   expect(guide.testResults.example.runner).toEqual({ name: "bun", args: ["path/to/consumer.test.ts"] });
   expect(guide.browser.limit).toContain("not native acceptance receipts");
 });
+
+test("guide exposes completion prerequisites without blocking verification", () => {
+  const task = fixture();
+  task.requirements[0].verification = "command";
+  task.requirements[0].links = [{ id: "consumer", description: "Result reaches consumer", paths: ["source.ts"], state: "pending", evidence: [] }];
+  writeFileSync(join(task.root, "consumer.ts"), "import { result } from './source'; export const displayed = result;");
+  task.contract!.behaviors = [{ requirementId: "A", revision: 1, surface: "none", journey: "Consumer sees result", assertions: [{ id: "result", kind: "test", description: "Result is correct", testId: '["consumer","result"]' }], states: [] }];
+  task.contract!.impacts = [{ requirementId: "A", revision: 1, scope: "cross_component", reason: "Source reaches a consumer",
+    stages: [{ role: "consumer", path: "consumer.ts", linkId: "consumer" }], contracts: [], lifecycle: [] }];
+  const before = verificationGuide(task);
+  expect(before.completion.some(item => item.operation === "check" && item.problem.includes("primary command"))).toBe(true);
+  expect(before.completion.some(item => item.operation === "update" && item.problem.includes("consumer.ts"))).toBe(true);
+  expect(before.completion.some(item => item.operation === "review" && item.problem.includes("Inline-only"))).toBe(true);
+  task.requirements[0].links[0].paths = ["."];
+  expect(verificationGuide(task).completion.some(item => item.operation === "update" && item.problem.includes("consumer.ts"))).toBe(true);
+  task.requirements[0].links[0].paths.push("consumer.ts");
+  const candidate = sealCandidate(task);
+  expect(assessVerificationReadiness(task)).toEqual([]);
+  expect(verificationGuide(task).completion.some(item => item.problem.includes("needs coverage"))).toBe(false);
+  const snapshot = candidate.snapshot;
+  task.receipts.push({ id: "primary", toolCallId: "call", sessionId: "owner", command: "native diagnostic", cwd: task.root,
+    kind: "command", outcome: "passed", exitCode: 0, summary: "Native command completed",
+    startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T00:00:01.000Z",
+    before: snapshot, after: snapshot, outputPath: join(task.root, "output") });
+  task.contract!.receiptCandidates = { primary: candidate.id };
+  expect(verificationGuide(task).completion.some(item => item.operation === "update" && item.problem.includes("primary"))).toBe(true);
+  task.requirements[0].evidence.push("primary");
+  expect(verificationGuide(task).completion.some(item => item.problem.includes("primary command"))).toBe(false);
+  task.receipts[0].outcome = "failed";
+  expect(verificationGuide(task).completion.some(item => item.operation === "check" && item.problem.includes("primary command"))).toBe(true);
+  expect(task.requirements[0].state).toBe("pending");
+  expect(task.contract!.reviews ?? []).toEqual([]);
+});

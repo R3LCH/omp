@@ -25,7 +25,7 @@ export function validateBehaviorPlan(value: unknown, requirement: Requirement): 
     ensure(text(assertion.id) && !ids.has(assertion.id) && kinds.includes(String(assertion.kind)) && text(assertion.description), "assertion identity, kind and expected behavior required");
     ids.add(assertion.id);
     if (["test", "integration", "browser"].includes(String(assertion.kind))) {
-      ensure(text(assertion.testId) && assertion.command === undefined && assertion.expectedOutput === undefined, "test assertions need an exact report testId, not a command/output claim");
+      ensure(text(assertion.testId) && assertion.command === undefined && assertion.expectedOutput === undefined, "declare an exact planned testId as {suite,name}, not a command/output claim; new tests do not need a prior report, but the eventual native report must match");
       let identity: unknown;
       try { identity = JSON.parse(assertion.testId); } catch { throw new Error("testId must be JSON.stringify([suite, name])"); }
       ensure(Array.isArray(identity) && identity.length === 2 && typeof identity[0] === "string" && text(identity[1]), "invalid test identity");
@@ -93,25 +93,48 @@ export function collectBehaviorEvidence(task: TaskRecord, receipt: Receipt, spec
     else if (receipt.outcome !== "passed") result.incompleteReason = "Native execution did not produce a passing completed receipt";
     else if (report && (report.errors > 0 || report.cases.some(item => item.outcome === "failed" || item.outcome === "error"))) result.incompleteReason = "The native report contains a failure or collection error";
     else {
+      const missing: string[] = [];
       for (const id of claim.assertions) {
         const assertion = plan.assertions.find(item => item.id === id)!;
-        if (!assertion || assertion.kind !== spec.kind) continue;
+        if (!assertion || assertion.kind !== spec.kind) {
+          missing.push(`${id}: assertion is absent or has a different evidence kind`);
+          continue;
+        }
         if (assertion.kind === "cli" || assertion.kind === "external") {
           if (receipt.command === assertion.command && output.includes(assertion.expectedOutput!)) result.assertions.push(id);
+          else missing.push(`${id}: native command or expected output does not match the planned observation`);
           continue;
         }
         const test = report?.cases.find(item => item.id === assertion.testId);
-        if (!test || test.outcome !== "passed" || report!.errors > 0) continue;
+        if (!test) {
+          const name = JSON.parse(assertion.testId!)[1];
+          const observed = report?.cases.filter(item => item.name === name).slice(0, 5).map(item => item.id.slice(0, 512));
+          missing.push(`${id}: expected native test ${assertion.testId}; ${report ? `same-name identities: ${JSON.stringify(observed)}` : "no native test report collected"}`);
+          continue;
+        }
+        if (test.outcome !== "passed" || report!.errors > 0) {
+          missing.push(`${id}: native test ${test.id} is ${test.outcome}, report errors: ${report!.errors}`);
+          continue;
+        }
         if (assertion.kind === "browser") {
           const images = screenshots.filter(item => item.testId === test.id);
-          if (!spec.browserRunner || test.properties.url !== plan.url || !images.length) continue;
-          if (plan.states.some(state => state.state === "keyboard" && state.assertionId === id) && test.properties.input !== "keyboard") continue;
-          if (plan.states.some(state => state.state === "responsive" && state.assertionId === id) && new Set(images.map(item => item.width)).size < 2) continue;
+          if (!spec.browserRunner || test.properties.url !== plan.url || !images.length) {
+            missing.push(`${id}: native browser runner, matching URL or fresh screenshot is missing`);
+            continue;
+          }
+          if (plan.states.some(state => state.state === "keyboard" && state.assertionId === id) && test.properties.input !== "keyboard") {
+            missing.push(`${id}: keyboard input evidence is missing`);
+            continue;
+          }
+          if (plan.states.some(state => state.state === "responsive" && state.assertionId === id) && new Set(images.map(item => item.width)).size < 2) {
+            missing.push(`${id}: responsive evidence needs two viewport widths`);
+            continue;
+          }
           result.screenshots.push(...images);
         }
         result.assertions.push(id);
       }
-      if (result.assertions.length !== claim.assertions.length) result.incompleteReason = "One or more planned observations are absent, failed, skipped, unrelated or lack actual surface artifacts";
+      if (missing.length) result.incompleteReason = missing.slice(0, 8).join("; ") + (missing.length > 8 ? `; ${missing.length - 8} more missing observations` : "");
     }
     return result;
   });

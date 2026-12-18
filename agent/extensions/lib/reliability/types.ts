@@ -20,6 +20,8 @@ export interface Receipt {
   jobId?: string;
   /** Terminal job output was harvested, even when its provenance/report stayed incomplete. */
   harvestedAt?: string;
+  /** Durable leases attached before this finite native check started. */
+  testEnvironmentIds?: string[];
   command: string;
   cwd: string;
   kind: CheckKind;
@@ -332,6 +334,23 @@ export interface TaskContract {
   maintainabilityRequired?: boolean;
 }
 
+export interface TestEnvironmentCleanup {
+  at: string;
+  stopped: string[];
+  errors: string[];
+}
+
+export interface TestEnvironment {
+  id: string;
+  kind: "docker" | "compose" | "process";
+  ownerSessionId: string;
+  createdAt: string;
+  state: "active" | "cleaning" | "cleaned" | "cleanup_failed";
+  attempts: TestEnvironmentCleanup[];
+  docker?: { daemonId: string };
+  processGroups?: Array<{ pid: number; startTime: string }>;
+}
+
 export interface TaskRecord {
   version: 1;
   id: string;
@@ -359,6 +378,7 @@ export interface TaskRecord {
   executionRequired?: boolean;
   coverageRequired?: boolean;
   coverageReviews?: CoverageReview[];
+  testEnvironments?: TestEnvironment[];
 }
 
 export interface BoundaryRule {

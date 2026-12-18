@@ -35,12 +35,12 @@ export function parseJUnit(xml: string): TestReport {
     }
     if (tag.name === "testsuite" || tag.name === "testsuites") {
       if (current) throw new Error("A test case cannot contain a suite");
-      suites.push({ name: attributes.name ?? "", start: cases.length, tests: integer(attributes.tests, "test count"), failures: integer(attributes.failures, "failure count"), skipped: integer(attributes.skipped ?? attributes.disabled, "skipped count"), errors: integer(attributes.errors, "error count"), properties: Object.create(null) });
+      suites.push({ name: tag.name === "testsuite" ? attributes.name ?? "" : "", start: cases.length, tests: integer(attributes.tests, "test count"), failures: integer(attributes.failures, "failure count"), skipped: integer(attributes.skipped ?? attributes.disabled, "skipped count"), errors: integer(attributes.errors, "error count"), properties: Object.create(null) });
       // Parent counts include child errors; use the maximum declared aggregate, not their sum.
       errors = Math.max(errors, integer(attributes.errors, "error count") ?? 0);
     } else if (tag.name === "testcase") {
       if (current || !suites.length || !attributes.name?.trim()) throw new Error("Invalid or unnamed JUnit testcase");
-      const suite = attributes.classname ?? suites.map(item => item.name).filter(Boolean).join(" / ");
+      const suite = attributes.classname?.trim() ? attributes.classname : suites.map(item => item.name).filter(name => name.trim()).join(" / ");
       current = { id: JSON.stringify([suite, attributes.name]), suite, name: attributes.name, outcome: "passed", properties: Object.create(null), attachments: [], ...(attributes.file ? { file: attributes.file } : {}) };
       if (attributes.status !== undefined && !["run", "passed", "notrun", "disabled", "skipped"].includes(attributes.status)) throw new Error("Unsupported JUnit execution status");
       if (["notrun", "disabled", "skipped"].includes(attributes.status) || attributes.disabled === "true") current.outcome = "skipped";
